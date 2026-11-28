@@ -787,6 +787,20 @@ mod tests {
         settle(rt);
     }
 
+    #[test]
+    fn a_press_on_a_graph_node_opens_its_pr() {
+        let mut rt = runtime((1400.0, 900.0));
+        rt.state.graph_open = true;
+        rt.invalidate();
+        settle(&mut rt);
+        let i = rt.state.prs.iter().position(|p| p.number == 4207).unwrap();
+        let key = format!("link:n:p{i}");
+        let node = find(&rt, &key).unwrap_or_else(|| panic!("no element keyed {key}"));
+        click(&mut rt, &node);
+        assert!(!rt.state.graph_open);
+        assert_eq!(rt.state.selected.as_deref(), Some("PR_4207"));
+    }
+
     fn typed(t: &str, shift: bool) -> KeyEvent {
         KeyEvent {
             key: Key::Text(t.into()),

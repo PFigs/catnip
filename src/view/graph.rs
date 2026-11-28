@@ -36,7 +36,9 @@ pub fn view(s: &App, k: &Kit) -> El {
     for (ci, colour) in colours {
         let _ = writeln!(src, "  classDef {} stroke:{}", ci_class(ci), colour.hex());
     }
-    let drawing = rune_kit::mermaid::render(&src, &MarkdownStyle::from_kit(k))
+    let style = MarkdownStyle::from_kit(k);
+    let open = |s: &mut App, url: &str, _: &mut rune::Tx| s.open_pr_url(url);
+    let drawing = rune_kit::mermaid::render_with_links(&src, &style, open)
         .unwrap_or_else(|| note("The graph did not draw.".into()));
     let scroll = col()
         .w_full()

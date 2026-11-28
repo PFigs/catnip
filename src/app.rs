@@ -1798,6 +1798,13 @@ impl App {
     /// Opens a PR: from the cache when it holds the listed head commit, else from GitHub. A PR
     /// from the cache still asks GitHub for its detail, to show new threads and commits. Then
     /// the next PRs load ahead.
+    /// Opens the loaded PR at `url`, as a press on its node in the PR graph does.
+    pub fn open_pr_url(&mut self, url: &str) {
+        if let Some(id) = self.prs.iter().find(|p| p.url == url).map(|p| p.id.clone()) {
+            self.select(&id);
+        }
+    }
+
     pub fn select(&mut self, id: &str) {
         self.graph_open = false;
         if self.selected.as_deref() == Some(id) {
