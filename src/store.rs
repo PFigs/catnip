@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::launch::Action;
 use crate::model::Sort;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -23,6 +24,11 @@ pub struct Settings {
     /// The conversation lists the oldest comment first, not the newest.
     pub oldest_first: bool,
     pub sort: Sort,
+    /// The shell command that opens a terminal for a launch action, with `{command}` in it.
+    pub launcher: String,
+    pub actions: Vec<Action>,
+    /// The local checkout of each repository, by `owner/name`.
+    pub checkouts: BTreeMap<String, String>,
 }
 
 const SETTINGS: &str = "catnip.settings";

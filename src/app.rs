@@ -9,6 +9,7 @@ use rune_kit::{FileNode, FileTree, TreeModel};
 
 use crate::github::{self, Detail, Draft, Next, Rerun, Run, Thread, ThreadState, Viewer};
 use crate::keys;
+use crate::launch;
 use crate::model::{self, Entry, EntryKind, MyReview, Pr, Quick, ReviewState, Row, Sort};
 use crate::net::Net;
 use crate::store::{Settings, Store};
@@ -72,6 +73,11 @@ pub enum Msg {
     /// The answer to one re-run of that action.
     Reran(Result<(), String>),
     BranchUpdated(Result<(), String>),
+    /// The start of the launch action named `name`.
+    Launched {
+        name: String,
+        answer: Result<(), String>,
+    },
     /// The answer to the close of PR `id`, named `name`. `branch` is the ref to delete next.
     Closed {
         id: String,
@@ -265,6 +271,9 @@ pub struct App {
     pub hint_typed: String,
     pub scope_edit: TextEdit,
     pub scope_error: Option<String>,
+    pub launch_edit: launch::Editor,
+    /// The launch menu in the PR header is open.
+    pub launch_menu: bool,
     pub token_edit: TextEdit,
     pub sidebar: PaneState,
     /// The id of the thread `u` or `Shift+U` last went to.
@@ -459,6 +468,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
 impl App {
     pub fn new(store: Store, token: Option<String>) -> App {
         let settings = store.settings().clone();
+        let launch_edit = launch::Editor::new(&settings);
         let mut tree_width = PaneState::new(240.0).range(180.0, 480.0);
         if let Some(w) = settings.tree_width {
             tree_width = tree_width.with_width(w);
@@ -535,6 +545,8 @@ impl App {
             ci_action: None,
             scope_edit: TextEdit::new(""),
             scope_error: None,
+            launch_edit,
+            launch_menu: false,
             token_edit: TextEdit::new(""),
             sidebar: PaneState::new(340.0).range(240.0, 560.0),
             thread_at: None,
@@ -825,6 +837,10 @@ impl App {
             } => self.submitted(&id, &head, &sent, answer),
             Msg::Runs(answer) => self.runs_arrived(answer),
             Msg::Reran(answer) => self.reran(answer),
+            Msg::Launched { name, answer } => match answer {
+                Ok(()) => self.notify(format!("Started {name}"), false),
+                Err(e) => self.notify(format!("{name} did not start. {e}"), true),
+            },
             Msg::BranchUpdated(answer) => {
                 let Some(action) = self.ci_action.take() else {
                     return;
@@ -2525,7 +2541,40 @@ impl App {
         }
     }
 
+    pub fn open_settings(&mut self) {
+        self.settings_open = true;
+        self.launch_edit = launch::Editor::new(&self.settings);
+    }
+
+    /// Runs launch action `i` for the open PR, in a worktree of its checkout.
+    pub fn launch(&mut self, i: usize) {
+        self.launch_menu = false;
+        let (Some(pr), Some(action)) = (self.current(), self.settings.actions.get(i)) else {
+            return;
+        };
+        let name = format!("{} for {}", action.name, self.pr_name(&pr.id));
+        let problem = match self.settings.checkouts.get(&pr.repo) {
+            None => format!("Set a local checkout for {} in Settings", pr.repo),
+            Some(_) if self.settings.launcher.is_empty() => "Set a launcher in Settings".into(),
+            Some(checkout) => {
+                let job = launch::Job {
+                    launcher: self.settings.launcher.clone(),
+                    action: action.clone(),
+                    pr: pr.clone(),
+                    checkout: launch::home(checkout),
+                };
+                self.net
+                    .launch(job, move |answer| Msg::Launched { name, answer });
+                return;
+            }
+        };
+        self.notify(problem, true);
+    }
+
     pub fn save_settings(&mut self) {
+        if !self.launch_edit.save(&mut self.settings) {
+            return;
+        }
         #[cfg(target_arch = "wasm32")]
         {
             let token = self.token_edit.text.trim().to_owned();
@@ -2623,6 +2672,11 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         } else if !s.diff.key(ev, tx) {
             s.copy_pr(false, tx);
         }
+        return true;
+    }
+    let keyed = |a: &launch::Action| rune::Chord::parse(&a.key).is_ok_and(|c| c.matches_tx(ev, tx));
+    if let Some(i) = s.settings.actions.iter().position(keyed) {
+        s.launch(i);
         return true;
     }
     let typed = letter(ev);
@@ -2816,6 +2870,7 @@ pub fn find_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 mod tests {
     use super::*;
     use crate::github::Request;
+    use crate::launch::Action;
     use crate::model::{Entry, Mark};
 
     fn pr(id: &str, head: &str) -> Pr {
@@ -2953,6 +3008,60 @@ diff --git a/Cargo.lock b/Cargo.lock
 
     fn shown_ids(app: &App) -> Vec<&str> {
         app.shown.iter().map(|&i| app.prs[i].id.as_str()).collect()
+    }
+
+    fn with_action(app: &mut App) {
+        app.settings.launcher = "run {command}".into();
+        app.settings.actions = vec![Action {
+            name: "Review".into(),
+            key: "alt+r".into(),
+            command: "claude {prompt}".into(),
+            prompt: "Review {url}".into(),
+        }];
+    }
+
+    #[test]
+    fn an_action_key_launches_for_the_selected_pr() {
+        let mut app = app(vec![pr("A", "a1"), pr("B", "b1")]);
+        with_action(&mut app);
+        app.settings.checkouts = [("acme/api".into(), "/src/api".into())].into();
+        app.select("B");
+        let alt_r = KeyEvent {
+            key: Key::Text("r".into()),
+            mods: rune::Mods {
+                alt: true,
+                ..Default::default()
+            },
+        };
+        assert!(on_key(&mut app, &alt_r, &mut Tx::default()));
+        let launched = app.net.launched.lock().unwrap();
+        let jobs: Vec<_> = launched
+            .iter()
+            .map(|j| (j.pr.id.as_str(), j.checkout.to_str()))
+            .collect();
+        assert_eq!(jobs, [("B", Some("/src/api"))]);
+    }
+
+    #[test]
+    fn an_unmapped_repo_starts_nothing() {
+        let mut app = app(vec![pr("A", "a1")]);
+        with_action(&mut app);
+        app.select("A");
+        app.launch(0);
+        assert!(app.net.launched.lock().unwrap().is_empty());
+        assert!(app.toast.as_ref().is_some_and(|t| t.failed));
+    }
+
+    #[test]
+    fn a_key_the_sheet_lists_is_refused() {
+        let mut app = app(vec![]);
+        app.open_settings();
+        let row = ["Review", "shift+a", "claude", ""].map(TextEdit::new);
+        app.launch_edit.actions.push(row);
+        app.save_settings();
+        assert!(app.launch_edit.error.is_some());
+        assert!(app.settings_open);
+        assert!(app.store.settings().actions.is_empty());
     }
 
     #[test]

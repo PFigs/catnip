@@ -75,6 +75,13 @@ pub const SHEET: &[(&str, &[Line])] = &[
     ),
 ];
 
+/// Whether the key sheet lists `chord`.
+pub fn listed(chord: &rune::Chord) -> bool {
+    let lines = SHEET.iter().flat_map(|(_, lines)| lines.iter());
+    let mut chords = lines.filter_map(|(caps, _)| rune::Chord::parse(&caps.join("+")).ok());
+    chords.any(|c| c == *chord)
+}
+
 /// What a hint letter presses.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Hint {

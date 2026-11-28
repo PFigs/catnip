@@ -6,6 +6,7 @@ pub mod cat;
 pub mod github;
 pub mod graph;
 pub mod keys;
+pub mod launch;
 pub mod model;
 pub mod net;
 pub mod store;

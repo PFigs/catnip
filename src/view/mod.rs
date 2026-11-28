@@ -719,7 +719,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .trailing(review_controls(s, &k, tight, &mut layer));
     let main = match s.graph_open {
         true => graph::view(s, &k),
-        false => cat::over(s, detail::view(s, cx, &k), &k),
+        false => cat::over(s, detail::view(s, cx, &k, &mut layer), &k),
     };
     dialogs::build(s, &k, &mut layer);
     layer.extend(toast(s, &k));

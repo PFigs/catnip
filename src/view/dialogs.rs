@@ -190,6 +190,129 @@ fn scope_row(scope: &str, k: &Kit) -> El {
         .child(remove)
 }
 
+/// One field of the launch editor: `at` finds its text in the app.
+fn field(
+    edit: &rune::TextEdit,
+    hint: &str,
+    at: impl Fn(&mut App) -> &mut rune::TextEdit + 'static,
+    k: &Kit,
+) -> El {
+    TextInput::new(edit)
+        .placeholder(hint)
+        .label(hint)
+        .on_edit(move |s: &mut App| at(s))
+        .build(k)
+}
+
+fn action_at(i: usize, f: usize) -> impl Fn(&mut App) -> &mut rune::TextEdit + 'static {
+    move |s| &mut s.launch_edit.actions[i][f]
+}
+
+fn checkout_at(i: usize, f: usize) -> impl Fn(&mut App) -> &mut rune::TextEdit + 'static {
+    move |s| &mut s.launch_edit.checkouts[i][f]
+}
+
+fn remove(label: &str, on: impl Fn(&mut App) + 'static, k: &Kit) -> El {
+    IconButton::new(&glyphs::CLOSE)
+        .variant(IconButtonVariant::GhostMuted)
+        .label(label.to_owned())
+        .on_press(on)
+        .build(k)
+}
+
+/// The launch actions, the launcher that opens them, and the checkouts they run in.
+fn launch_section(s: &App, k: &Kit) -> El {
+    let label = |t: &str| text(t.to_owned()).font(k.ty.ui_medium).color(k.c.text_base);
+    let note = |t: &str| {
+        text(t.to_owned())
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .wrap()
+    };
+    let e = &s.launch_edit;
+    let launcher = field(
+        &e.launcher,
+        "Launcher, such as kitty -e {command}",
+        |s| &mut s.launch_edit.launcher,
+        k,
+    );
+    let mut body = col()
+        .w_full()
+        .gap(10.0)
+        .child(label("Launch actions"))
+        .child(note("The launcher opens a terminal. {command} is the command of the action, and {label} names it."))
+        .child(launcher.w_full());
+    for (i, row_edit) in e.actions.iter().enumerate() {
+        let at = |f| action_at(i, f);
+        let line = row()
+            .w_full()
+            .gap(6.0)
+            .items_center()
+            .child(field(&row_edit[0], "Name", at(0), k).w(150.0))
+            .child(field(&row_edit[1], "Key, such as alt+r", at(1), k).w(150.0))
+            .child(field(&row_edit[2], "Command, such as claude {prompt}", at(2), k).grow(1.0))
+            .child(remove(
+                "Remove the action",
+                move |s| {
+                    s.launch_edit.actions.remove(i);
+                },
+                k,
+            ));
+        let prompt = field(&row_edit[3], "Prompt, such as Review {url}", at(3), k);
+        body = body.child(col().w_full().gap(6.0).child(line).child(prompt.w_full()));
+    }
+    let add_action = Button::new("+ Action")
+        .variant(ButtonVariant::GhostMuted)
+        .on_press(|s: &mut App| {
+            s.launch_edit
+                .actions
+                .push(["", "", "", ""].map(rune::TextEdit::new))
+        })
+        .build(k);
+    body = body.child(row().child(add_action)).child(note(
+        "Placeholders: {repo} {name} {number} {url} {title} {author} {branch} {base} {dir} {prompt}",
+    ));
+    body = body.child(label("Local checkouts")).child(note(
+        "An action runs in a worktree of the PR, at <checkout>/.catnip/<branch>.",
+    ));
+    for (i, row_edit) in e.checkouts.iter().enumerate() {
+        let at = |f| checkout_at(i, f);
+        body = body.child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .items_center()
+                .child(field(&row_edit[0], "owner/repo", at(0), k).w(200.0))
+                .child(field(&row_edit[1], "Folder, such as ~/code/api", at(1), k).grow(1.0))
+                .child(remove(
+                    "Remove the checkout",
+                    move |s| {
+                        s.launch_edit.checkouts.remove(i);
+                    },
+                    k,
+                )),
+        );
+    }
+    let add_checkout = Button::new("+ Checkout")
+        .variant(ButtonVariant::GhostMuted)
+        .on_press(|s: &mut App| {
+            s.launch_edit
+                .checkouts
+                .push(["", ""].map(rune::TextEdit::new))
+        })
+        .build(k);
+    body = body.child(row().child(add_checkout));
+    if let Some(error) = &e.error {
+        body = body.child(
+            text(error.clone())
+                .font(k.ty.small)
+                .color(k.c.danger.fg)
+                .wrap(),
+        );
+    }
+    body
+}
+
 fn settings(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let label = |t: &str| text(t.to_owned()).font(k.ty.ui_medium).color(k.c.text_base);
     let note = |t: String| text(t).font(k.ty.small).color(k.c.text_muted).wrap();
@@ -273,6 +396,9 @@ fn settings(s: &App, k: &Kit, layer: &mut Vec<El>) {
                     .child(forget),
             );
     }
+    if cfg!(not(target_arch = "wasm32")) {
+        body = body.child(launch_section(s, k));
+    }
     let save = Button::new("Save")
         .variant(ButtonVariant::Submit)
         .on_press(|s: &mut App| s.save_settings())
@@ -297,12 +423,12 @@ pub fn build(s: &App, k: &Kit, layer: &mut Vec<El>) {
     } else if let Some(delete_branch) = s.closing {
         close_pr(s, delete_branch, k, layer);
     } else if s.keys_open {
-        key_sheet(k, layer);
+        key_sheet(s, k, layer);
     }
 }
 
 /// Every key, in groups, in two columns.
-fn key_sheet(k: &Kit, layer: &mut Vec<El>) {
+fn key_sheet(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let group = |(title, lines): &(&str, &[keys::Line])| {
         let rows = lines.iter().map(|(caps, words)| {
             row()
@@ -322,6 +448,35 @@ fn key_sheet(k: &Kit, layer: &mut Vec<El>) {
     let column = |groups: &[(&str, &[keys::Line])]| {
         col().grow(1.0).gap(16.0).children(groups.iter().map(group))
     };
+    let keyed = s.settings.actions.iter().filter_map(|a| {
+        let chord = rune::Chord::parse(&a.key).ok()?;
+        Some((a, chord.keycaps_on(rune::KeyPlatform::current())))
+    });
+    let launch = keyed.map(|(a, caps)| {
+        row()
+            .w_full()
+            .gap(12.0)
+            .items_center()
+            .child(
+                text(a.name.clone())
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .grow(1.0),
+            )
+            .child(Keybind::new(&caps).build(k))
+    });
+    let launch: Vec<El> = launch.collect();
+    let right = column(right);
+    let right = match launch.is_empty() {
+        true => right,
+        false => right.child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(text("Launch").font(k.ty.ui_medium).color(k.c.text_muted))
+                .children(launch),
+        ),
+    };
     Dialog::new("key-sheet", "Keys")
         .open(true)
         .width(720.0)
@@ -332,7 +487,7 @@ fn key_sheet(k: &Kit, layer: &mut Vec<El>) {
                 .px(16.0)
                 .pb(16.0)
                 .child(column(left))
-                .child(column(right)),
+                .child(right),
         )
         .on_close(|s: &mut App| s.keys_open = false)
         .build(k, layer);

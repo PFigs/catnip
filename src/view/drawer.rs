@@ -210,7 +210,7 @@ fn footer(s: &App, k: &Kit) -> El {
     let settings = IconButton::new(&GEAR)
         .variant(IconButtonVariant::GhostMuted)
         .label("Settings")
-        .on_press(|s: &mut App| s.settings_open = true)
+        .on_press(|s: &mut App| s.open_settings())
         .build(k)
         .key("open-settings");
     footer = footer.child(
@@ -223,7 +223,7 @@ fn footer(s: &App, k: &Kit) -> El {
     if !s.has_scope() && !s.loading {
         let open = Button::new("Open Settings")
             .variant(ButtonVariant::Outline)
-            .on_press(|s: &mut App| s.settings_open = true)
+            .on_press(|s: &mut App| s.open_settings())
             .build(k);
         footer = footer.child(open);
     }

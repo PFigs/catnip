@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use rune::Waker;
 
 use crate::github::Request;
+use crate::launch::Job;
 
 pub type Answer = Result<String, String>;
 
@@ -16,6 +17,9 @@ pub struct Net<M> {
     /// The requests a test build records in place of sending them.
     #[cfg(test)]
     pub sent: Mutex<Vec<Request>>,
+    /// The launches a test build records in place of running them.
+    #[cfg(test)]
+    pub launched: Mutex<Vec<Job>>,
 }
 
 impl<M: Send + 'static> Net<M> {
@@ -26,6 +30,8 @@ impl<M: Send + 'static> Net<M> {
             token,
             #[cfg(test)]
             sent: Mutex::default(),
+            #[cfg(test)]
+            launched: Mutex::default(),
         }
     }
 
@@ -45,6 +51,34 @@ impl<M: Send + 'static> Net<M> {
             }
         };
         transport::send(self.token.clone(), req, deliver);
+    }
+
+    #[cfg(test)]
+    pub fn launch(&self, job: Job, _done: impl FnOnce(Result<(), String>) -> M + Send + 'static) {
+        self.launched.lock().unwrap().push(job);
+    }
+
+    /// Runs a launch action off the UI thread and puts its result in the inbox.
+    #[cfg(all(not(test), not(target_arch = "wasm32")))]
+    pub fn launch(&self, job: Job, done: impl FnOnce(Result<(), String>) -> M + Send + 'static) {
+        let inbox = self.inbox.clone();
+        let waker = self.waker.clone();
+        let started = rune::task::spawn("launch", move || {
+            inbox.lock().unwrap().push(done(crate::launch::start(&job)));
+            if let Some(wake) = waker {
+                wake();
+            }
+        });
+        if let Err(e) = started {
+            eprintln!("catnip: can't start the launch: {e}");
+        }
+    }
+
+    /// The web build cannot start programs.
+    #[cfg(all(not(test), target_arch = "wasm32"))]
+    pub fn launch(&self, _: Job, done: impl FnOnce(Result<(), String>) -> M + Send + 'static) {
+        let refused = done(Err("The web build cannot start programs.".into()));
+        self.inbox.lock().unwrap().push(refused);
     }
 
     pub fn drain(&self) -> Vec<M> {

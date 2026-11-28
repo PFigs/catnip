@@ -8,8 +8,8 @@ use rune_kit::diff::{Annotation, DiffMode, DiffView};
 use rune_kit::shell::{SidebarRow, SidebarSection};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Collapsible, ControlSize, FileNode, IconButton,
-    IconButtonVariant, Kit, Markdown, MarkdownStyle, SegmentedControl, TextArea, TextInput, Tree,
-    TreeItem, glyphs,
+    IconButtonVariant, Kit, Markdown, MarkdownStyle, Menu, MenuItem, SegmentedControl, TextArea,
+    TextInput, Tree, TreeItem, glyphs,
 };
 
 use crate::app::{self, App, Item};
@@ -90,7 +90,44 @@ fn base_link(pr: &Pr, base: &Pr, k: &Kit) -> El {
         .child(open)
 }
 
-fn header(pr: &Pr, base: Option<&Pr>, detail: Option<&Detail>, k: &Kit) -> El {
+static TERMINAL: Icon = Icon {
+    name: "pr-launch",
+    view: 16.0,
+    body: r#"<path d="M3 4.5L6.5 8L3 11.5M8.5 12H13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+/// The launch button of the PR header and its menu of actions; None without actions.
+fn launch_menu(s: &App, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
+    if cfg!(target_arch = "wasm32") || s.settings.actions.is_empty() {
+        return None;
+    }
+    let trigger = IconButton::new(&TERMINAL)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Mini)
+        .label("Launch")
+        .help("Launch an action for this PR")
+        .expanded(s.launch_menu)
+        .on_press(|s: &mut App| s.launch_menu = !s.launch_menu)
+        .build(k)
+        .key("launch-menu");
+    let mut menu = Menu::new("launch")
+        .trigger(trigger)
+        .open(s.launch_menu)
+        .min_width(280.0);
+    for (i, action) in s.settings.actions.iter().enumerate() {
+        let mut item = MenuItem::new(action.name.clone()).on_select(move |s: &mut App| s.launch(i));
+        if let Ok(chord) = rune::Chord::parse(&action.key) {
+            item = item.shortcut(chord.label());
+        }
+        menu = menu.item(item);
+    }
+    Some(
+        menu.on_close(|s: &mut App| s.launch_menu = false)
+            .build(k, layer),
+    )
+}
+
+fn header(pr: &Pr, base: Option<&Pr>, detail: Option<&Detail>, launch: Option<El>, k: &Kit) -> El {
     let muted = |t: String| text(t).font(k.ty.small).color(k.c.text_muted);
     let mut facts = row()
         .gap(12.0)
@@ -120,7 +157,7 @@ fn header(pr: &Pr, base: Option<&Pr>, detail: Option<&Detail>, k: &Kit) -> El {
         .on_press(|s: &mut App| s.reload())
         .build(k)
         .key("refresh-pr");
-    facts = facts.child(refresh);
+    facts = facts.child(refresh).children(launch);
     col()
         .key("pr-header")
         .w_full()
@@ -1165,7 +1202,7 @@ fn diff(s: &App, k: &Kit) -> El {
         .build(s, k)
 }
 
-pub fn view(s: &App, cx: &mut Cx<App>, k: &Kit) -> El {
+pub fn view(s: &App, cx: &mut Cx<App>, k: &Kit, layer: &mut Vec<El>) -> El {
     let pane = col()
         .key("pr-pane")
         .w_full()
@@ -1189,22 +1226,23 @@ pub fn view(s: &App, cx: &mut Cx<App>, k: &Kit) -> El {
             .child(super::cat::view(&s.cat, k));
     };
     let base = model::base_pr(&s.prs, pr);
+    let launch = launch_menu(s, k, layer);
     let detail = match &s.detail {
         None => {
             return pane
-                .child(header(pr, base, None, k))
+                .child(header(pr, base, None, launch, k))
                 .child(notice("Loading…", k));
         }
         Some(Err(e)) => {
             let message = format!("The PR did not load: {e}");
             return pane
-                .child(header(pr, base, None, k))
+                .child(header(pr, base, None, launch, k))
                 .child(notice(&message, k));
         }
         Some(Ok(d)) => d,
     };
     let height = cx.layout_with("pr-pane", |r| r[3]).unwrap_or(0.0);
-    let mut pane = pane.child(header(pr, base, Some(detail), k));
+    let mut pane = pane.child(header(pr, base, Some(detail), launch, k));
     if detail.truncated {
         pane = pane.child(truncated(pr.url.clone(), k));
     }
