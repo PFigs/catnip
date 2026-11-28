@@ -4,7 +4,7 @@ use rune_kit::diff::parse;
 
 use crate::app::App;
 use crate::github::{Detail, Draft, Thread};
-use crate::model::{Ci, Entry, MyReview, Pr, ReviewState};
+use crate::model::{Ci, Entry, Event, Happened, MyReview, Pr, ReviewState};
 
 const PATCH: &str = "diff --git a/src/net/retry.rs b/src/net/retry.rs
 --- a/src/net/retry.rs
@@ -324,6 +324,51 @@ pub fn sample(s: &mut App) {
         ],
         threads: vec![open, resolved, locked, moved, gone],
         truncated: false,
+        activity: [
+            ("2026-11-14T17:00:00Z", "eli", Happened::Comment),
+            (
+                "2026-11-14T16:00:00Z",
+                "bob",
+                Happened::Review(ReviewState::ChangesRequested),
+            ),
+            (
+                "2026-11-14T15:20:00Z",
+                "",
+                Happened::Ci {
+                    name: "test".into(),
+                    passed: true,
+                    oid: "head4210".into(),
+                },
+            ),
+            (
+                "2026-11-14T15:00:00Z",
+                "ann",
+                Happened::Commit {
+                    oid: "head4210".into(),
+                    headline: "Saturate the doubling".into(),
+                },
+            ),
+            (
+                "2026-11-14T14:00:00Z",
+                "ann",
+                Happened::ForcePush {
+                    after: "c0ffee42".into(),
+                },
+            ),
+            (
+                "2026-11-14T12:00:00Z",
+                "ann",
+                Happened::ReviewRequested("bob".into()),
+            ),
+            ("2026-11-14T09:30:00Z", "ann", Happened::ReadyForReview),
+        ]
+        .into_iter()
+        .map(|(at, who, what)| Event {
+            at: at.into(),
+            who: who.into(),
+            what,
+        })
+        .collect(),
     }));
     s.show_files(parse(PATCH));
     s.diff.set_collapsed(0, false);

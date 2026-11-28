@@ -260,6 +260,8 @@ pub struct App {
     pub settings_open: bool,
     /// The PR graph shows in place of the PR pane.
     pub graph_open: bool,
+    /// The conversation lists the activity of the PR in place of its comments.
+    pub activity_open: bool,
     /// The key sheet is open.
     pub keys_open: bool,
     /// Hint mode is on: each target on screen shows a letter.
@@ -477,6 +479,7 @@ impl App {
             settings_open: cfg!(target_arch = "wasm32") && token.is_none(),
             keys_open: false,
             graph_open: false,
+            activity_open: false,
             hinting: false,
             hint_keys: Vec::new(),
             hint_typed: String::new(),
@@ -2915,6 +2918,7 @@ mod tests {
             entries: Vec::new(),
             threads: Vec::new(),
             truncated: false,
+            activity: Vec::new(),
         }
     }
 

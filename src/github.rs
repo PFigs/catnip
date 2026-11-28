@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use crate::model::{Ci, Entry, EntryKind, MyReview, Pr, ReviewState, is_scope};
+use crate::model::{Ci, Entry, EntryKind, Event, Happened, MyReview, Pr, ReviewState, is_scope};
 
 const GRAPHQL: &str = "https://api.github.com/graphql";
 /// Pages of 50 the PR list fetches at most.
@@ -263,6 +263,8 @@ pub struct Detail {
     pub threads: Vec<Thread>,
     /// GitHub holds older comments, reviews, threads or thread replies than the ones loaded.
     pub truncated: bool,
+    /// What happened to the PR, newest first.
+    pub activity: Vec<Event>,
 }
 
 pub fn detail(id: &str) -> Request {
@@ -280,7 +282,22 @@ pub fn detail(id: &str) -> Request {
             id isResolved isOutdated viewerCanResolve viewerCanUnresolve viewerCanReply
             path line originalLine diffSide first: comments(first: 1) { nodes { diffHunk } }
             comments(last: 50) { pageInfo { hasPreviousPage }
-              nodes { id viewerCanUpdate viewerCanDelete author { __typename login } body createdAt url } } } } } } }",
+              nodes { id viewerCanUpdate viewerCanDelete author { __typename login } body createdAt url } } } }
+          timelineItems(last: 100, itemTypes: [PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT,
+              PULL_REQUEST_REVIEW, ISSUE_COMMENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT,
+              REVIEW_REQUESTED_EVENT, CLOSED_EVENT, REOPENED_EVENT, MERGED_EVENT]) { nodes { __typename
+            ... on PullRequestCommit { commit { oid messageHeadline committedDate author { name user { login } }
+              checkSuites(first: 20) { nodes { conclusion updatedAt app { name } workflowRun { workflow { name } } } } } }
+            ... on HeadRefForcePushedEvent { createdAt actor { login } afterCommit { oid } }
+            ... on PullRequestReview { state submittedAt author { login } }
+            ... on IssueComment { createdAt author { login } }
+            ... on ReadyForReviewEvent { createdAt actor { login } }
+            ... on ConvertToDraftEvent { createdAt actor { login } }
+            ... on ClosedEvent { createdAt actor { login } }
+            ... on ReopenedEvent { createdAt actor { login } }
+            ... on MergedEvent { createdAt actor { login } }
+            ... on ReviewRequestedEvent { createdAt actor { login }
+              requestedReviewer { ... on User { login } ... on Team { name } ... on Bot { login } } } } } } } }",
         json!({ "id": id }),
     )
 }
@@ -363,7 +380,87 @@ pub fn parse_detail(text: &str) -> Result<Detail, String> {
             .iter()
             .any(|list| cut(&pr[list]))
             || nodes(pr, "/reviewThreads/nodes").any(|t| cut(&t["comments"])),
+        activity: activity(pr),
     })
+}
+
+/// The timeline of `pr` as events, newest first. CI shows the check suites that finished with
+/// a pass or a failure.
+fn activity(pr: &Value) -> Vec<Event> {
+    let mut events = Vec::new();
+    let mut add = |at: String, who: String, what| events.push(Event { at, who, what });
+    for n in nodes(pr, "/timelineItems/nodes") {
+        let actor = || str_at(n, "/actor/login");
+        let at = || str_at(n, "/createdAt");
+        let what = match str_at(n, "/__typename").as_str() {
+            "PullRequestCommit" => {
+                let c = &n["commit"];
+                let oid = str_at(c, "/oid");
+                for suite in nodes(c, "/checkSuites/nodes") {
+                    let passed = match suite["conclusion"].as_str() {
+                        Some("SUCCESS") => true,
+                        Some(
+                            "FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED"
+                            | "STARTUP_FAILURE",
+                        ) => false,
+                        _ => continue,
+                    };
+                    let mut name = str_at(suite, "/workflowRun/workflow/name");
+                    if name.is_empty() {
+                        name = str_at(suite, "/app/name");
+                    }
+                    let oid = oid.clone();
+                    add(
+                        str_at(suite, "/updatedAt"),
+                        String::new(),
+                        Happened::Ci { name, passed, oid },
+                    );
+                }
+                let mut who = str_at(c, "/author/user/login");
+                if who.is_empty() {
+                    who = str_at(c, "/author/name");
+                }
+                let headline = str_at(c, "/messageHeadline");
+                add(
+                    str_at(c, "/committedDate"),
+                    who,
+                    Happened::Commit { oid, headline },
+                );
+                continue;
+            }
+            "PullRequestReview" => {
+                let Some(state) = review_state(&str_at(n, "/state")) else {
+                    continue;
+                };
+                add(str_at(n, "/submittedAt"), login(n), Happened::Review(state));
+                continue;
+            }
+            "IssueComment" => {
+                add(at(), login(n), Happened::Comment);
+                continue;
+            }
+            "HeadRefForcePushedEvent" => Happened::ForcePush {
+                after: str_at(n, "/afterCommit/oid"),
+            },
+            "ReviewRequestedEvent" => {
+                let r = &n["requestedReviewer"];
+                let mut name = str_at(r, "/login");
+                if name.is_empty() {
+                    name = str_at(r, "/name");
+                }
+                Happened::ReviewRequested(name)
+            }
+            "ReadyForReviewEvent" => Happened::ReadyForReview,
+            "ConvertToDraftEvent" => Happened::Draft,
+            "ClosedEvent" => Happened::Closed,
+            "ReopenedEvent" => Happened::Reopened,
+            "MergedEvent" => Happened::Merged,
+            _ => continue,
+        };
+        add(at(), actor(), what);
+    }
+    events.sort_by(|a, b| b.at.cmp(&a.at));
+    events
 }
 
 /// The diff between the two commits of the detail, so it shows the code the review covers.
@@ -656,6 +753,7 @@ pub fn parse_resolve(text: &str, resolve: bool) -> Result<ThreadState, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Happened;
 
     fn variables(req: &Request) -> Value {
         let body: Value = serde_json::from_str(req.body.as_deref().unwrap()).unwrap();
@@ -1007,6 +1105,75 @@ mod tests {
             parse_resolve(&refused.to_string(), true),
             Err("Resource not accessible by integration".into())
         );
+    }
+
+    #[test]
+    fn the_timeline_gives_the_activity_newest_first() {
+        let suite = |conclusion: Value, at: &str, name: &str| {
+            json!({ "conclusion": conclusion, "updatedAt": at, "app": { "name": "GitHub Actions" },
+                    "workflowRun": { "workflow": { "name": name } } })
+        };
+        let actor = |t: &str, at: &str| json!({ "__typename": t, "createdAt": at, "actor": { "login": "ann" } });
+        let answer = json!({ "data": { "node": { "timelineItems": { "nodes": [
+            { "__typename": "PullRequestCommit", "commit": { "oid": "abc1234567", "messageHeadline": "Fix it",
+              "committedDate": "2026-01-01T01:00:00Z", "author": { "name": "Ann", "user": { "login": "ann" } },
+              "checkSuites": { "nodes": [
+                  suite(json!("SUCCESS"), "2026-01-01T02:00:00Z", "test"),
+                  suite(json!("FAILURE"), "2026-01-01T02:30:00Z", "lint"),
+                  suite(Value::Null, "2026-01-01T01:00:01Z", "never ran"),
+              ] } } },
+            { "__typename": "HeadRefForcePushedEvent", "createdAt": "2026-01-01T03:00:00Z",
+              "actor": { "login": "ann" }, "afterCommit": { "oid": "def4567890" } },
+            { "__typename": "PullRequestReview", "state": "APPROVED", "submittedAt": "2026-01-01T04:00:00Z",
+              "author": { "login": "bob" } },
+            { "__typename": "IssueComment", "createdAt": "2026-01-01T05:00:00Z", "author": { "login": "cyd" } },
+            { "__typename": "ReviewRequestedEvent", "createdAt": "2026-01-01T00:30:00Z",
+              "actor": { "login": "ann" }, "requestedReviewer": { "name": "core" } },
+            actor("ReadyForReviewEvent", "2026-01-01T06:00:00Z"),
+            actor("ConvertToDraftEvent", "2026-01-01T07:00:00Z"),
+            actor("ClosedEvent", "2026-01-01T08:00:00Z"),
+            actor("ReopenedEvent", "2026-01-01T09:00:00Z"),
+            actor("MergedEvent", "2026-01-01T10:00:00Z"),
+        ] } } } });
+        let d = parse_detail(&answer.to_string()).unwrap();
+        let got: Vec<(&str, &str, &Happened)> = d
+            .activity
+            .iter()
+            .map(|e| (&e.at[11..16], e.who.as_str(), &e.what))
+            .collect();
+        let ci = |name: &str, passed| Happened::Ci {
+            name: name.into(),
+            passed,
+            oid: "abc1234567".into(),
+        };
+        let want = [
+            ("10:00", "ann", &Happened::Merged),
+            ("09:00", "ann", &Happened::Reopened),
+            ("08:00", "ann", &Happened::Closed),
+            ("07:00", "ann", &Happened::Draft),
+            ("06:00", "ann", &Happened::ReadyForReview),
+            ("05:00", "cyd", &Happened::Comment),
+            ("04:00", "bob", &Happened::Review(ReviewState::Approved)),
+            (
+                "03:00",
+                "ann",
+                &Happened::ForcePush {
+                    after: "def4567890".into(),
+                },
+            ),
+            ("02:30", "", &ci("lint", false)),
+            ("02:00", "", &ci("test", true)),
+            (
+                "01:00",
+                "ann",
+                &Happened::Commit {
+                    oid: "abc1234567".into(),
+                    headline: "Fix it".into(),
+                },
+            ),
+            ("00:30", "ann", &Happened::ReviewRequested("core".into())),
+        ];
+        assert_eq!(got, want);
     }
 
     #[test]

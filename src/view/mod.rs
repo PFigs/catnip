@@ -801,6 +801,20 @@ mod tests {
         assert_eq!(rt.state.selected.as_deref(), Some("PR_4207"));
     }
 
+    #[test]
+    fn the_activity_switch_lists_events_in_place_of_comments() {
+        let mut rt = runtime((1400.0, 900.0));
+        let shown = |rt: &Runtime<App>, prefix: &str| {
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with(prefix)))
+        };
+        assert!(shown(&rt, "entry-") && !shown(&rt, "activity-"));
+        let tab = find_in(&rt, "conversation-tab", "segment1").expect("the Activity tab");
+        click(&mut rt, &tab);
+        assert!(shown(&rt, "activity-") && !shown(&rt, "entry-"));
+    }
+
     fn typed(t: &str, shift: bool) -> KeyEvent {
         KeyEvent {
             key: Key::Text(t.into()),

@@ -14,7 +14,7 @@ use rune_kit::{
 
 use crate::app::{self, App, Item};
 use crate::github::{Detail, Draft, Thread};
-use crate::model::{self, Entry, Pr, ReviewState, age};
+use crate::model::{self, Entry, Event, Happened, Pr, ReviewState, age};
 use crate::store;
 
 static TREE: Icon = Icon {
@@ -345,24 +345,121 @@ fn description(s: &App, e: &Entry, now: i64, k: &Kit) -> El {
 }
 
 /// "Comments", their count, and the switch between the newest and the oldest first.
-fn comments_header(count: usize, oldest_first: bool, k: &Kit) -> El {
+fn comments_header(count: usize, oldest_first: bool, activity: bool, k: &Kit) -> El {
+    let tabs = [format!("Comments {count}"), "Activity".to_owned()];
+    let tab = SegmentedControl::new(&tabs, Some(usize::from(activity)))
+        .fit()
+        .on_pick(|s: &mut App, i, _| s.activity_open = i == 1)
+        .build(k)
+        .key("conversation-tab");
+    let header = row()
+        .w_full()
+        .gap(8.0)
+        .items_center()
+        .child(tab)
+        .child(el().grow(1.0));
+    if activity {
+        return header;
+    }
     let order = SegmentedControl::new(&["Newest", "Oldest"], Some(usize::from(oldest_first)))
         .fit()
         .on_pick(|s: &mut App, i, _| s.set_oldest_first(i == 1))
         .build(k)
         .key("comment-order");
-    row()
+    header.child(order)
+}
+
+static COMMIT: Icon = Icon {
+    name: "pr-commit",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="2.6" stroke="currentColor" stroke-width="1.4" fill="none"/><path d="M1.5 8H5.4M10.6 8H14.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
+};
+
+/// One line of the activity: an icon, who, what, and how long ago.
+fn activity_row(e: &Event, now: i64, k: &Kit) -> El {
+    let short = |oid: &str| oid.chars().take(7).collect::<String>();
+    let (glyph, colour, words): (&Icon, _, String) = match &e.what {
+        Happened::Commit { oid, headline } => (
+            &COMMIT,
+            k.c.text_muted,
+            format!("committed {} {headline}", short(oid)),
+        ),
+        Happened::ForcePush { after } => (
+            &glyphs::ARROW_RIGHT,
+            k.c.warning.icon,
+            format!("force-pushed to {}", short(after)),
+        ),
+        Happened::Review(state) => {
+            let colour = match state {
+                ReviewState::Approved => k.c.success.icon,
+                ReviewState::ChangesRequested => k.c.danger.icon,
+                ReviewState::Commented => k.c.text_muted,
+            };
+            (&super::BUBBLE, colour, verdict_word(*state).to_owned())
+        }
+        Happened::Comment => (&super::BUBBLE, k.c.text_muted, "commented".into()),
+        Happened::Ci { name, passed, oid } => match passed {
+            true => (
+                &glyphs::CHECK,
+                k.c.success.icon,
+                format!("CI {name} passed on {}", short(oid)),
+            ),
+            false => (
+                &glyphs::CIRCLE_X,
+                k.c.danger.icon,
+                format!("CI {name} failed on {}", short(oid)),
+            ),
+        },
+        Happened::ReadyForReview => (
+            &glyphs::EYE,
+            k.c.info.icon,
+            "marked it ready for review".into(),
+        ),
+        Happened::Draft => (
+            &glyphs::DASH,
+            k.c.text_muted,
+            "turned it back into a draft".into(),
+        ),
+        Happened::Closed => (&glyphs::CIRCLE_X, k.c.danger.icon, "closed it".into()),
+        Happened::Reopened => (&super::REFRESH, k.c.success.icon, "reopened it".into()),
+        Happened::Merged => (&glyphs::CHECK, k.c.info.icon, "merged it".into()),
+        Happened::ReviewRequested(who) => (
+            &glyphs::EYE,
+            k.c.text_muted,
+            format!("asked {who} for a review"),
+        ),
+    };
+    let mut line = row()
         .w_full()
         .gap(8.0)
         .items_center()
-        .child(text("Comments").font(k.ty.ui_medium).color(k.c.text_base))
-        .child(
-            text(count.to_string())
-                .font(k.ty.small)
-                .color(k.c.text_faint),
-        )
-        .child(el().grow(1.0))
-        .child(order)
+        .child(icon(glyph, 14.0).color(colour));
+    if !e.who.is_empty() {
+        line = line.child(
+            text(e.who.clone())
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base),
+        );
+    }
+    line.child(
+        text(words)
+            .font(k.ty.ui)
+            .color(k.c.text_muted)
+            .truncate()
+            .grow(1.0),
+    )
+    .child(text(age(&e.at, now)).font(k.ty.small).color(k.c.text_faint))
+}
+
+fn activity(events: &[Event], now: i64, k: &Kit) -> El {
+    if events.is_empty() {
+        return text("No activity yet.").font(k.ty.ui).color(k.c.text_muted);
+    }
+    let rows = events.iter().enumerate();
+    col()
+        .w_full()
+        .gap(10.0)
+        .children(rows.map(|(i, e)| activity_row(e, now, k).key(format!("activity-{i}"))))
 }
 
 fn conversation(s: &App, d: &Detail, max_h: f32, k: &Kit) -> El {
@@ -384,20 +481,24 @@ fn conversation(s: &App, d: &Detail, max_h: f32, k: &Kit) -> El {
             .build(k);
         comments = comments.child(row().child(show));
     }
-    // The comment box sits next to the newest comment.
-    let (first, last) = match oldest_first {
-        true => (comments, comment_box(s, k)),
-        false => (comment_box(s, k), comments),
-    };
-    let list = col()
+    let mut list = col()
         .w_full()
         .px(20.0)
         .pb(12.0)
         .gap(16.0)
         .child(description(s, &d.description, now, k))
-        .child(comments_header(d.entries.len(), oldest_first, k))
-        .child(first)
-        .child(last);
+        .child(comments_header(
+            d.entries.len(),
+            oldest_first,
+            s.activity_open,
+            k,
+        ));
+    list = match (s.activity_open, oldest_first) {
+        (true, _) => list.child(activity(&d.activity, now, k)),
+        // The comment box sits next to the newest comment.
+        (false, true) => list.child(comments).child(comment_box(s, k)),
+        (false, false) => list.child(comment_box(s, k)).child(comments),
+    };
     col()
         .key("conversation")
         .w_full()

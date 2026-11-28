@@ -69,6 +69,42 @@ impl Ci {
     }
 }
 
+/// One thing that happened to a PR, as the activity list shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Event {
+    /// ISO 8601 time; sorts as text.
+    pub at: String,
+    /// Who did it; empty for CI.
+    pub who: String,
+    pub what: Happened,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Happened {
+    Commit {
+        oid: String,
+        headline: String,
+    },
+    ForcePush {
+        after: String,
+    },
+    Review(ReviewState),
+    Comment,
+    /// A CI workflow finished on commit `oid`.
+    Ci {
+        name: String,
+        passed: bool,
+        oid: String,
+    },
+    ReadyForReview,
+    Draft,
+    Closed,
+    Reopened,
+    Merged,
+    /// A review was asked of a person or a team.
+    ReviewRequested(String),
+}
+
 /// What the viewer has done on a PR, shown as the mark in the drawer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {
