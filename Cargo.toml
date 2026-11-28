@@ -15,7 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 rune = { git = "https://github.com/PFigs/rune", rev = "0f6f35ee44440e87f99a5572e6605e476ebebb63" }
-rune-kit = { git = "https://github.com/PFigs/rune", rev = "0f6f35ee44440e87f99a5572e6605e476ebebb63", features = ["markdown"] }
+rune-kit = { git = "https://github.com/PFigs/rune", rev = "0f6f35ee44440e87f99a5572e6605e476ebebb63", features = ["markdown", "mermaid"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

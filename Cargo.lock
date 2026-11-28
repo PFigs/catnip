@@ -2793,8 +2793,17 @@ dependencies = [
  "pulldown-cmark",
  "rune",
  "rune-highlights",
+ "rune-mermaid",
  "rune-motion",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "rune-mermaid"
+version = "0.0.1"
+source = "git+https://github.com/PFigs/rune?rev=0f6f35ee44440e87f99a5572e6605e476ebebb63#0f6f35ee44440e87f99a5572e6605e476ebebb63"
+dependencies = [
+ "rune",
 ]
 
 [[package]]
