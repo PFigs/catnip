@@ -113,6 +113,7 @@ fn pr(n: u64, repo: &str, author: &str, title: &str, at: &str) -> Pr {
         head_branch: format!("{author}/branch-{n}"),
         base_branch: "main".into(),
         fork: false,
+        mentions: Vec::new(),
     }
 }
 

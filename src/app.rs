@@ -252,6 +252,8 @@ pub struct App {
     posting: Vec<(String, String, Draft)>,
     ci_action: Option<CiAction>,
     pub settings_open: bool,
+    /// The PR graph shows in place of the PR pane.
+    pub graph_open: bool,
     /// The key sheet is open.
     pub keys_open: bool,
     /// Hint mode is on: each target on screen shows a letter.
@@ -464,6 +466,7 @@ impl App {
         App {
             settings_open: cfg!(target_arch = "wasm32") && token.is_none(),
             keys_open: false,
+            graph_open: false,
             hinting: false,
             hint_keys: Vec::new(),
             hint_typed: String::new(),
@@ -1796,6 +1799,7 @@ impl App {
     /// from the cache still asks GitHub for its detail, to show new threads and commits. Then
     /// the next PRs load ahead.
     pub fn select(&mut self, id: &str) {
+        self.graph_open = false;
         if self.selected.as_deref() == Some(id) {
             return;
         }
@@ -2587,6 +2591,10 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.hinting {
         return hint_key(s, ev, tx);
     }
+    if ev.key == Key::Escape && s.graph_open {
+        s.graph_open = false;
+        return true;
+    }
     if ev.key == Key::Escape && s.game_open {
         s.game_open = false;
         return true;
@@ -2618,6 +2626,7 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         (Some('u'), true) => return s.step_thread(false, tx),
         (Some('/'), _) => s.open_pr_search(),
         (Some('?'), _) => s.keys_open = true,
+        (Some('g'), false) => s.graph_open = !s.graph_open,
         (Some(' '), false) => s.start_hints(),
         _ => return plain_key(s, typed.filter(|_| !ev.mods.shift), ev, tx),
     }
@@ -2822,6 +2831,7 @@ mod tests {
             head_branch: String::new(),
             base_branch: String::new(),
             fork: false,
+            mentions: Vec::new(),
         }
     }
 
@@ -2936,6 +2946,26 @@ diff --git a/Cargo.lock b/Cargo.lock
 
     fn shown_ids(app: &App) -> Vec<&str> {
         app.shown.iter().map(|&i| app.prs[i].id.as_str()).collect()
+    }
+
+    #[test]
+    fn g_opens_the_graph_and_g_escape_or_a_pick_close_it() {
+        let mut app = app(vec![pr("A", "a1")]);
+        let mut tx = Tx::default();
+        let escape = KeyEvent {
+            key: Key::Escape,
+            mods: Default::default(),
+        };
+        on_key(&mut app, &key("g"), &mut tx);
+        assert!(app.graph_open);
+        on_key(&mut app, &key("g"), &mut tx);
+        assert!(!app.graph_open);
+        on_key(&mut app, &key("g"), &mut tx);
+        on_key(&mut app, &escape, &mut tx);
+        assert!(!app.graph_open);
+        on_key(&mut app, &key("g"), &mut tx);
+        app.select("A");
+        assert!(!app.graph_open);
     }
 
     #[test]

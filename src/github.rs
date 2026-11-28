@@ -145,7 +145,7 @@ pub fn prs(scopes: &[String], me: &str, after: Option<&str>) -> Request {
             pageInfo { hasNextPage endCursor }
             nodes { ... on PullRequest {
               id number title url isDraft additions deletions headRefOid updatedAt createdAt
-              headRefName baseRefName isCrossRepository
+              headRefName baseRefName isCrossRepository body
               repository { nameWithOwner } author { login }
               commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
               reviews(last: 10, author: $me, states: [APPROVED, COMMENTED, CHANGES_REQUESTED]) {
@@ -198,6 +198,10 @@ pub fn parse_prs(text: &str, page: usize) -> Result<(Vec<Pr>, Next), String> {
             head_branch: str_at(n, "/headRefName"),
             base_branch: str_at(n, "/baseRefName"),
             fork: n["isCrossRepository"].as_bool().unwrap_or_default(),
+            mentions: crate::graph::mentions(
+                &str_at(n, "/body"),
+                &str_at(n, "/repository/nameWithOwner"),
+            ),
         })
         .collect();
     let next = match search["pageInfo"]["hasNextPage"].as_bool() {
@@ -746,6 +750,7 @@ mod tests {
                     null,
                     { "id": "PR_1", "number": 7, "title": "Fix", "url": "u", "isDraft": false,
                       "additions": 3, "deletions": 1, "headRefOid": "h1",
+                      "body": "Depends on #3",
                       "repository": { "nameWithOwner": "acme/api" }, "author": null,
                       "commits": { "nodes": [{ "commit": { "committedDate": "2026-01-02T00:00:00Z" } }] },
                       "reviews": { "nodes": [
@@ -763,6 +768,7 @@ mod tests {
             ("ghost", "acme/api", 7)
         );
         assert_eq!(prs[0].last_commit, "2026-01-02T00:00:00Z");
+        assert_eq!(prs[0].mentions, [("acme/api".to_owned(), 3)]);
         assert_eq!(
             prs[0].my_reviews,
             [

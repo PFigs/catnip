@@ -21,6 +21,7 @@ pub const SHEET: &[(&str, &[Line])] = &[
             (&["2"], "Acted on"),
             (&["3"], "All PRs"),
             (&["B"], "Show or hide the PR list"),
+            (&["G"], "Show or hide the PR graph"),
             (&["R"], "Refresh all"),
             (&["Shift", "R"], "Refresh this PR"),
             (&["O"], "Open on GitHub"),

@@ -45,6 +45,8 @@ pub struct Pr {
     pub base_branch: String,
     /// The head branch lives in a fork.
     pub fork: bool,
+    /// The PRs its body says it waits on, as `(owner/repo, number)`.
+    pub mentions: Vec<(String, u64)>,
 }
 
 /// The CI state of a commit, the same for the drawer row and the PR pane.
@@ -483,6 +485,7 @@ mod tests {
             head_branch: String::new(),
             base_branch: String::new(),
             fork: false,
+            mentions: Vec::new(),
         }
     }
 

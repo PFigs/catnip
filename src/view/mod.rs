@@ -4,6 +4,7 @@ mod cat;
 mod detail;
 mod dialogs;
 mod drawer;
+mod graph;
 mod sample;
 
 use rune::{Color, Cx, El, Family, Icon, el, icon, row, text};
@@ -716,7 +717,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let toolbar = Toolbar::new()
         .leading(filters(s, &k, room, &mut layer))
         .trailing(review_controls(s, &k, tight, &mut layer));
-    let main = cat::over(s, detail::view(s, cx, &k), &k);
+    let main = match s.graph_open {
+        true => graph::view(s, &k),
+        false => cat::over(s, detail::view(s, cx, &k), &k),
+    };
     dialogs::build(s, &k, &mut layer);
     layer.extend(toast(s, &k));
     layer.extend(hints(s, cx, &k));

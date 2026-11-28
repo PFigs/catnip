@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use rune::{El, Spring, SpringPair, Transition, col, el, row, text};
+use rune::{El, Icon, Spring, SpringPair, Transition, col, el, row, text};
 use rune_kit::shell::{RowStatus, Sidebar, SidebarHeader, SidebarRow};
 use rune_kit::{
     Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Menu, MenuItem, TextInput, glyphs,
@@ -156,6 +156,24 @@ fn sort_menu(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .build(k, layer)
 }
 
+static GRAPH: Icon = Icon {
+    name: "pr-graph",
+    view: 16.0,
+    body: r#"<circle cx="4" cy="4" r="1.8" stroke="currentColor" stroke-width="1.4" fill="none"/><circle cx="4" cy="12" r="1.8" stroke="currentColor" stroke-width="1.4" fill="none"/><circle cx="12" cy="8" r="1.8" stroke="currentColor" stroke-width="1.4" fill="none"/><path d="M4 5.8V10.2M5.6 4.9L10.4 7.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none"/>"#,
+};
+
+fn graph_button(s: &App, k: &Kit) -> El {
+    IconButton::new(&GRAPH)
+        .variant(IconButtonVariant::GhostMuted)
+        .label("PR graph")
+        .help("Show or hide the PR graph")
+        .shortcut("g")
+        .expanded(s.graph_open)
+        .on_press(|s: &mut App| s.graph_open = !s.graph_open)
+        .build(k)
+        .key("graph")
+}
+
 /// The refresh button left of the PR search, and the sort button right of it.
 fn header(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let refresh = IconButton::new(&REFRESH)
@@ -172,6 +190,7 @@ fn header(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(refresh)
         .child(search(s, k).grow(1.0))
         .child(sort_menu(s, k, layer))
+        .child(graph_button(s, k))
 }
 
 fn footer(s: &App, k: &Kit) -> El {

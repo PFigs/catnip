@@ -4,6 +4,7 @@
 pub mod app;
 pub mod cat;
 pub mod github;
+pub mod graph;
 pub mod keys;
 pub mod model;
 pub mod net;
