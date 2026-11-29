@@ -26,8 +26,22 @@ pub struct Job {
     pub launcher: String,
     pub action: Action,
     pub pr: Pr,
-    pub checkout: PathBuf,
+    pub source: Source,
+    /// The folder of the worktrees, and of the clones Catnip makes.
+    pub root: PathBuf,
 }
+
+/// Where the code of a PR comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A checkout of the user's.
+    Checkout(PathBuf),
+    /// A clone of this URL, which Catnip makes in the folder of the repo under the root.
+    Clone(String),
+}
+
+/// The folder of the worktrees, and of the clones Catnip makes.
+pub const ROOT: &str = "~/.catnip";
 
 /// The launch settings as the Settings dialog edits them.
 pub struct Editor {
@@ -132,20 +146,10 @@ impl Editor {
         }
     }
 
-    /// The shell line that action `i` runs for `pr` once saved. Without a checkout of its repo,
-    /// the folder starts with `<checkout>`.
+    /// The shell line that action `i` runs for `pr` once saved.
     pub fn preview(&self, i: usize, pr: &Pr) -> String {
-        let checkout = self
-            .checkouts
-            .iter()
-            .find(|[r, _]| r.text.trim() == pr.repo);
-        let checkout = checkout.map_or(PathBuf::from("<checkout>"), |[_, p]| home(p.text.trim()));
-        line(
-            self.launcher.text.trim(),
-            &self.action(i),
-            pr,
-            &folder(&checkout, pr),
-        )
+        let dir = folder(&home(ROOT), pr);
+        line(self.launcher.text.trim(), &self.action(i), pr, &dir)
     }
 }
 
@@ -226,9 +230,9 @@ pub fn line(launcher: &str, action: &Action, pr: &Pr, dir: &Path) -> String {
     })
 }
 
-/// The worktree folder of `pr` under `checkout`.
-pub fn folder(checkout: &Path, pr: &Pr) -> PathBuf {
-    checkout.join(".catnip").join(&pr.head_branch)
+/// The worktree folder of `pr` under `root`.
+pub fn folder(root: &Path, pr: &Pr) -> PathBuf {
+    root.join(&pr.repo).join(&pr.head_branch)
 }
 
 /// `path` with a leading `~` read as the home folder.
@@ -249,7 +253,7 @@ mod native {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use super::{Job, folder, line};
+    use super::{Job, Source, folder, line};
     use crate::model::Pr;
 
     /// How long a launcher has to fail before its launch counts as started. A launcher that
@@ -277,54 +281,72 @@ mod native {
         }
     }
 
-    /// Keeps `.catnip/` out of the untracked files of the checkout.
-    fn exclude(checkout: &Path) -> Result<(), String> {
-        let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
-        let info = PathBuf::from(git(checkout, &args)?).join("info");
-        let file = info.join("exclude");
-        let text = std::fs::read_to_string(&file).unwrap_or_default();
-        if text.lines().any(|l| l.trim() == ".catnip/") {
-            return Ok(());
-        }
-        let gap = if text.is_empty() || text.ends_with('\n') {
-            ""
-        } else {
-            "\n"
+    /// The git repo that the worktrees of `pr` come from: the checkout of the user, or the
+    /// clone of Catnip, made when it is missing.
+    fn repo(root: &Path, source: &Source, pr: &Pr) -> Result<PathBuf, String> {
+        let url = match source {
+            Source::Checkout(dir) => return Ok(dir.clone()),
+            Source::Clone(url) => url,
         };
-        std::fs::create_dir_all(&info)
-            .and_then(|_| std::fs::write(&file, format!("{text}{gap}.catnip/\n")))
-            .map_err(|e| format!("Can't write {}: {e}", file.display()))
+        let parent = root.join(&pr.repo);
+        let dir = parent.join(".repo");
+        if !dir.exists() {
+            std::fs::create_dir_all(&parent)
+                .map_err(|e| format!("Can't make {}: {e}", parent.display()))?;
+            git(
+                &parent,
+                &["clone", "--quiet", "--no-checkout", url, ".repo"],
+            )?;
+        }
+        Ok(dir)
     }
 
-    /// The worktree of `pr` under `checkout`, made from the PR head when it is missing. An
-    /// existing one stays as it is, so the work in it is kept.
-    pub fn worktree(checkout: &Path, pr: &Pr) -> Result<PathBuf, String> {
-        let dir = folder(checkout, pr);
+    /// The worktree of `pr` under `root`, made when it is missing, on the PR branch and
+    /// tracking it. A local branch that is only behind moves up to the PR. A fork PR, whose
+    /// branch is not on `origin`, gets its head detached. An existing worktree stays as it is,
+    /// so the work in it is kept.
+    pub fn worktree(root: &Path, source: &Source, pr: &Pr) -> Result<PathBuf, String> {
+        let dir = folder(root, pr);
         if dir.exists() {
             return Ok(dir);
         }
-        exclude(checkout)?;
-        let head = format!("pull/{}/head", pr.number);
-        git(checkout, &["fetch", "--quiet", "origin", &head])?;
+        let checkout = &repo(root, source, pr)?;
         let path = dir.to_string_lossy();
-        git(
-            checkout,
-            &[
+        if pr.fork {
+            let head = format!("pull/{}/head", pr.number);
+            git(checkout, &["fetch", "--quiet", "origin", &head])?;
+            let add = [
                 "worktree",
                 "add",
                 "--quiet",
                 "--detach",
                 &path,
                 "FETCH_HEAD",
-            ],
-        )?;
+            ];
+            return git(checkout, &add).map(|_| dir.clone());
+        }
+        let branch = pr.head_branch.as_str();
+        let tracking = format!("origin/{branch}");
+        let refspec = format!("+refs/heads/{branch}:refs/remotes/{tracking}");
+        git(checkout, &["fetch", "--quiet", "origin", &refspec])?;
+        let local = format!("refs/heads/{branch}");
+        if git(checkout, &["show-ref", "--verify", "--quiet", &local]).is_ok() {
+            git(checkout, &["worktree", "add", "--quiet", &path, branch])?;
+            // A branch with commits of its own stays where it is.
+            let _ = git(&dir, &["merge", "--ff-only", "--quiet", &tracking]);
+        } else {
+            let add = [
+                "worktree", "add", "--quiet", "--track", "-b", branch, &path, &tracking,
+            ];
+            git(checkout, &add)?;
+        }
         Ok(dir)
     }
 
     /// Makes the worktree and runs the launcher in it. The error is the last line the
     /// launcher wrote, when it fails at once.
     pub fn start(job: &Job) -> Result<(), String> {
-        let dir = worktree(&job.checkout, &job.pr)?;
+        let dir = worktree(&job.root, &job.source, &job.pr)?;
         let mut child = Command::new("sh")
             .arg("-c")
             .arg(line(&job.launcher, &job.action, &job.pr, &dir))
@@ -371,8 +393,8 @@ mod tests {
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     }
 
-    /// A repo whose PR 1 head sits at `refs/pull/1/head`, as on GitHub, and a clone of it.
-    /// Returns the origin, the clone and the head commit.
+    /// A repo whose PR 1 head sits on branch `feat/x` and at `refs/pull/1/head`, as on GitHub,
+    /// and a clone of it. Returns the origin, the clone and the head commit.
     fn checkout(tag: &str) -> (PathBuf, PathBuf, String) {
         let root = std::env::temp_dir().join(format!("catnip-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -386,33 +408,92 @@ mod tests {
         git(&origin, &["commit", "--quiet", "--allow-empty", "-m", "pr"]);
         let head = git(&origin, &["rev-parse", "HEAD"]);
         git(&origin, &["update-ref", "refs/pull/1/head", &head]);
+        git(&origin, &["branch", "feat/x", &head]);
         git(&origin, &["reset", "--quiet", "--hard", "HEAD~1"]);
         let clone = root.join("clone");
         git(&root, &["clone", "--quiet", "origin", "clone"]);
         (origin, clone, head)
     }
 
+    /// The checkout `clone` as the source of a launch.
+    fn mine(clone: &Path) -> Source {
+        Source::Checkout(clone.to_path_buf())
+    }
+
+    /// The root of the worktrees, next to the clone.
+    fn home_of(clone: &Path) -> PathBuf {
+        clone.with_file_name("home")
+    }
+
     #[test]
-    fn a_launch_makes_a_worktree_of_the_pr_head() {
+    fn a_launch_makes_a_worktree_on_the_pr_branch() {
         let (_, clone, head) = checkout("make");
-        let dir = worktree(&clone, &pr("t")).unwrap();
-        assert_eq!(dir, clone.join(".catnip/feat/x"));
+        // Tracking holds even when git would not set it up by itself.
+        git(&clone, &["config", "branch.autoSetupMerge", "false"]);
+        let root = home_of(&clone);
+        let dir = worktree(&root, &mine(&clone), &pr("t")).unwrap();
+        assert_eq!(dir, root.join("acme/api/feat/x"));
         assert_eq!(git(&dir, &["rev-parse", "HEAD"]), head);
         assert_eq!(
-            git(&clone, &["status", "--porcelain"]),
-            "",
-            "the worktree is not excluded"
+            git(&dir, &["rev-parse", "--abbrev-ref", "@{upstream}"]),
+            "origin/feat/x"
         );
+    }
+
+    #[test]
+    fn a_repo_with_no_checkout_is_cloned_once() {
+        let (origin, clone, head) = checkout("clone");
+        git(&origin, &["branch", "feat/y", &head]);
+        let root = home_of(&clone);
+        let source = Source::Clone(origin.to_string_lossy().into_owned());
+        let y = Pr {
+            head_branch: "feat/y".into(),
+            ..pr("t")
+        };
+        for pr in [pr("t"), y] {
+            let dir = worktree(&root, &source, &pr).unwrap();
+            assert_eq!(
+                git(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]),
+                pr.head_branch
+            );
+            assert_eq!(git(&dir, &["rev-parse", "HEAD"]), head);
+        }
+        assert!(root.join("acme/api/.repo").is_dir());
+    }
+
+    #[test]
+    fn a_local_branch_behind_the_pr_moves_up_to_it() {
+        let (_, clone, head) = checkout("behind");
+        git(&clone, &["branch", "--no-track", "feat/x", "HEAD"]);
+        let dir = worktree(&home_of(&clone), &mine(&clone), &pr("t")).unwrap();
+        assert_eq!(git(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]), "feat/x");
+        assert_eq!(git(&dir, &["rev-parse", "HEAD"]), head);
+    }
+
+    #[test]
+    fn a_fork_pr_gets_its_head_detached() {
+        let (origin, clone, head) = checkout("fork");
+        git(&origin, &["branch", "-D", "feat/x"]);
+        let fork = Pr {
+            fork: true,
+            ..pr("t")
+        };
+        let dir = worktree(&home_of(&clone), &mine(&clone), &fork).unwrap();
+        assert_eq!(git(&dir, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]), "HEAD");
     }
 
     #[test]
     fn a_second_launch_reuses_the_worktree() {
         let (origin, clone, _) = checkout("reuse");
-        let dir = worktree(&clone, &pr("t")).unwrap();
+        let dir = worktree(&home_of(&clone), &mine(&clone), &pr("t")).unwrap();
         std::fs::write(dir.join("notes.txt"), "work").unwrap();
         // A second fetch would fail now.
-        git(&origin, &["update-ref", "-d", "refs/pull/1/head"]);
-        assert_eq!(worktree(&clone, &pr("t")).unwrap(), dir);
+        git(&origin, &["branch", "-D", "feat/x"]);
+        assert_eq!(
+            worktree(&home_of(&clone), &mine(&clone), &pr("t")).unwrap(),
+            dir
+        );
         assert!(dir.join("notes.txt").exists());
     }
 
@@ -512,13 +593,11 @@ mod tests {
         e.launcher = TextEdit::new("run {dir} {command}");
         e.actions
             .push(["Review", "", "claude {prompt}", "Review {url}"].map(TextEdit::new));
-        e.checkouts
-            .push(["acme/api", "/src/api"].map(TextEdit::new));
         let a = action("claude {prompt}", "Review {url}");
-        let dir = Path::new("/src/api/.catnip/feat/x");
+        let dir = home("~/.catnip/acme/api/feat/x");
         assert_eq!(
             e.preview(0, &pr("t")),
-            line("run {dir} {command}", &a, &pr("t"), dir)
+            line("run {dir} {command}", &a, &pr("t"), &dir)
         );
     }
 }

@@ -324,7 +324,7 @@ fn launch_section(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         )
     });
     body = body.child(label("Local checkouts")).child(note(
-        "An action runs in a worktree of the PR, at <checkout>/.catnip/<branch>.",
+        "An action runs on the PR branch, in a worktree at ~/.catnip/<owner>/<repo>/<branch>. The worktree comes from the checkout of the repo here, or from a clone that Catnip makes for a repo with none.",
     ));
     for (i, row_edit) in e.checkouts.iter().enumerate() {
         let at = |f| checkout_at(i, f);

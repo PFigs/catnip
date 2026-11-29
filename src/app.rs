@@ -2574,22 +2574,23 @@ impl App {
             return;
         };
         let name = format!("{} for {}", action.name, self.pr_name(&pr.id));
-        let problem = match self.settings.checkouts.get(&pr.repo) {
-            None => format!("Set a local checkout for {} in Settings", pr.repo),
-            Some(_) if self.settings.launcher.is_empty() => "Set a launcher in Settings".into(),
-            Some(checkout) => {
-                let job = launch::Job {
-                    launcher: self.settings.launcher.clone(),
-                    action: action.clone(),
-                    pr: pr.clone(),
-                    checkout: launch::home(checkout),
-                };
-                self.net
-                    .launch(job, move |answer| Msg::Launched { name, answer });
-                return;
-            }
+        if self.settings.launcher.is_empty() {
+            self.notify("Set a launcher in Settings".into(), true);
+            return;
+        }
+        let source = match self.settings.checkouts.get(&pr.repo) {
+            Some(checkout) => launch::Source::Checkout(launch::home(checkout)),
+            None => launch::Source::Clone(format!("https://github.com/{}.git", pr.repo)),
         };
-        self.notify(problem, true);
+        let job = launch::Job {
+            launcher: self.settings.launcher.clone(),
+            action: action.clone(),
+            pr: pr.clone(),
+            source,
+            root: launch::home(launch::ROOT),
+        };
+        self.net
+            .launch(job, move |answer| Msg::Launched { name, answer });
     }
 
     pub fn save_settings(&mut self) {
@@ -2892,7 +2893,7 @@ pub fn find_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 mod tests {
     use super::*;
     use crate::github::Request;
-    use crate::launch::Action;
+    use crate::launch::{Action, Source};
     use crate::model::{Entry, Mark};
 
     fn pr(id: &str, head: &str) -> Pr {
@@ -3060,19 +3061,21 @@ diff --git a/Cargo.lock b/Cargo.lock
         let launched = app.net.launched.lock().unwrap();
         let jobs: Vec<_> = launched
             .iter()
-            .map(|j| (j.pr.id.as_str(), j.checkout.to_str()))
+            .map(|j| (j.pr.id.as_str(), j.source.clone()))
             .collect();
-        assert_eq!(jobs, [("B", Some("/src/api"))]);
+        assert_eq!(jobs, [("B", Source::Checkout("/src/api".into()))]);
     }
 
     #[test]
-    fn an_unmapped_repo_starts_nothing() {
+    fn an_unmapped_repo_launches_from_a_clone() {
         let mut app = app(vec![pr("A", "a1")]);
         with_action(&mut app);
         app.select("A");
         app.launch(0);
-        assert!(app.net.launched.lock().unwrap().is_empty());
-        assert!(app.toast.as_ref().is_some_and(|t| t.failed));
+        let launched = app.net.launched.lock().unwrap();
+        let sources: Vec<_> = launched.iter().map(|j| &j.source).collect();
+        let url = "https://github.com/acme/api.git".to_owned();
+        assert_eq!(sources, [&Source::Clone(url)]);
     }
 
     #[test]
