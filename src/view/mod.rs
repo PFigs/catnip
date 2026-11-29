@@ -58,10 +58,10 @@ const REVIEW_MENU_WIDTH: f32 = 240.0;
 const SWITCH_MARGIN: f32 = 4.0;
 /// The room a button icon takes with its gap to the label.
 const ICON_ROOM: f32 = 22.0;
-/// The room kept for the "+N" and "Clear" buttons.
+/// The room kept for the "+N" button.
 const MORE_WIDTH: f32 = 56.0;
-const CLEAR_WIDTH: f32 = 56.0;
-const SAVE_GROUP: &str = "Save group";
+/// The side of the save and clear buttons of the author filter.
+const FILTER_ICON: f32 = 28.0;
 const GAP: f32 = 4.0;
 
 fn hex(s: &str) -> Color {
@@ -355,18 +355,18 @@ fn filters(s: &App, k: &Kit, room: f32, layer: &mut Vec<El>) -> El {
         .help_row(labels[2])
         .help_keys(["3"]);
     let quick_width = quick_width(k);
-    let clear = if s.picked.is_empty() {
-        0.0
-    } else {
-        CLEAR_WIDTH
-    };
     let groups = &s.settings.author_groups;
     let savable = !s.picked.is_empty() && !groups.values().any(|g| *g == s.picked);
     let width = |label: &str| rune::text::measure(label, &[], k.ty.ui_medium, None).0 + 24.0 + GAP;
-    let pinned: f32 = groups.keys().map(|g| width(g)).sum::<f32>()
-        + if savable { width(SAVE_GROUP) } else { 0.0 };
+    let icons = 2.0 * (FILTER_ICON + GAP);
+    let mut pinned: f32 = groups.keys().map(|g| width(g)).sum::<f32>();
+    // Too tight for the icons and "+N": save and clear move into the "+N" menu.
+    let icons_fit = room - quick_width - GAP - pinned - icons - MORE_WIDTH >= 0.0;
+    if icons_fit {
+        pinned += icons;
+    }
     let widths: Vec<f32> = s.authors.iter().map(|a| width(a)).collect();
-    let mut budget = room - quick_width - GAP - clear - pinned;
+    let mut budget = room - quick_width - GAP - pinned;
     if widths.iter().sum::<f32>() > budget {
         budget -= MORE_WIDTH;
     }
@@ -379,7 +379,29 @@ fn filters(s: &App, k: &Kit, room: f32, layer: &mut Vec<El>) -> El {
         })
         .count();
 
+    // Always there, so that the author buttons stay put when the first one is picked.
+    let save = IconButton::new(&glyphs::STAR)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Large)
+        .label("Save group")
+        .help("Save the picked authors as a group")
+        .disabled(!savable)
+        .on_press(|s: &mut App| s.naming_group = true)
+        .build(k)
+        .key("save-group");
+    let clear = IconButton::new(&glyphs::CLOSE)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Large)
+        .label("Clear")
+        .help("Clear the picked authors")
+        .disabled(s.picked.is_empty())
+        .on_press(|s: &mut App| s.clear_authors())
+        .build(k)
+        .key("clear-authors");
     let mut bar = row().gap(GAP).items_center().child(quick);
+    if icons_fit {
+        bar = bar.child(save).child(clear);
+    }
     for (name, group) in groups {
         let x = name.clone();
         let button = author_button(name.clone(), s.picked == *group)
@@ -421,25 +443,25 @@ fn filters(s: &App, k: &Kit, room: f32, layer: &mut Vec<El>) -> El {
                 )
             },
         );
+        let menu = match icons_fit {
+            true => menu,
+            false => menu
+                .separator()
+                .item(
+                    MenuItem::new("Save group")
+                        .disabled(!savable)
+                        .on_select(|s: &mut App| s.naming_group = true),
+                )
+                .item(
+                    MenuItem::new("Clear")
+                        .disabled(s.picked.is_empty())
+                        .on_select(|s: &mut App| s.clear_authors()),
+                ),
+        };
         bar = bar.child(
             menu.on_close(|s: &mut App| s.more_authors = false)
                 .build(k, layer),
         );
-    }
-    if savable {
-        let save = Button::new(SAVE_GROUP)
-            .variant(ButtonVariant::GhostMuted)
-            .on_press(|s: &mut App| s.naming_group = true)
-            .build(k)
-            .key("save-group");
-        bar = bar.child(save);
-    }
-    if !s.picked.is_empty() {
-        let clear = Button::new("Clear")
-            .variant(ButtonVariant::GhostMuted)
-            .on_press(|s: &mut App| s.clear_authors())
-            .build(k);
-        bar = bar.child(clear);
     }
     bar.key("filters")
 }
