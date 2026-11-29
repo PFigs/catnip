@@ -417,6 +417,54 @@ pub fn conversation(entries: &[Entry], unfolded: bool, oldest_first: bool) -> Ve
     shown
 }
 
+/// How many events the folded conversation shows.
+const FOLDED_EVENTS: usize = 10;
+
+/// One row of the conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimelineItem {
+    /// A comment or a review with its text, by its index in the entries.
+    Entry(usize),
+    /// An event, by its index in the events.
+    Event(usize),
+}
+
+/// The entries and the events under the description, in time order, newest first unless
+/// `oldest_first`. A comment or a review shows as its entry only. Folded: the entries that
+/// [`conversation`] picks and the newest [`FOLDED_EVENTS`] events.
+pub fn timeline(
+    entries: &[Entry],
+    events: &[Event],
+    unfolded: bool,
+    oldest_first: bool,
+) -> Vec<TimelineItem> {
+    let has_entry = |e: &Event| {
+        matches!(e.what, Happened::Comment | Happened::Review(_))
+            && entries.iter().any(|x| x.author == e.who && x.at == e.at)
+    };
+    let mut shown: Vec<usize> = (0..events.len())
+        .filter(|&i| !has_entry(&events[i]))
+        .collect();
+    shown.sort_by(|&a, &b| events[b].at.cmp(&events[a].at));
+    if !unfolded {
+        shown.truncate(FOLDED_EVENTS);
+    }
+    let entries_shown = conversation(entries, unfolded, true).into_iter();
+    let mut items: Vec<(&str, TimelineItem)> = entries_shown
+        .map(|i| (entries[i].at.as_str(), TimelineItem::Entry(i)))
+        .chain(
+            shown
+                .into_iter()
+                .map(|i| (events[i].at.as_str(), TimelineItem::Event(i))),
+        )
+        .collect();
+    items.sort_by(|a, b| a.0.cmp(b.0));
+    if !oldest_first {
+        items.reverse();
+    }
+    items.into_iter().map(|(_, item)| item).collect()
+}
+
 /// The open PR of `prs` whose head branch is the base branch of `pr`: same repository, not from
 /// a fork, the newest commit first. An empty branch name matches nothing.
 pub fn base_pr<'a>(prs: &'a [Pr], pr: &Pr) -> Option<&'a Pr> {
@@ -742,6 +790,74 @@ mod tests {
         let cat = BTreeSet::from(["cat".to_owned()]);
         assert!(found("fix", &cat).is_empty(), "the author chips hide bob");
         assert_eq!(found("  ", &none).len(), 3);
+    }
+
+    fn event(who: &str, at: &str, what: Happened) -> Event {
+        Event {
+            at: at.into(),
+            who: who.into(),
+            what,
+        }
+    }
+
+    #[test]
+    fn the_timeline_mixes_comments_and_events_by_time_and_shows_each_comment_once() {
+        let entries = [
+            entry("ann", false, "2026-01-02", None),
+            entry("bob", false, "2026-01-04", Some(ReviewState::Approved)),
+        ];
+        let ci = Happened::Ci {
+            name: "test".into(),
+            passed: true,
+            oid: "a".into(),
+        };
+        let commit = Happened::Commit {
+            oid: "a".into(),
+            headline: "x".into(),
+        };
+        let events = [
+            event(
+                "cyd",
+                "2026-01-05",
+                Happened::Review(ReviewState::Commented),
+            ),
+            event("bob", "2026-01-04", Happened::Review(ReviewState::Approved)),
+            event("", "2026-01-03", ci),
+            event("ann", "2026-01-02", Happened::Comment),
+            event("ann", "2026-01-01", commit),
+        ];
+        let oldest = [
+            TimelineItem::Event(4),
+            TimelineItem::Entry(0),
+            TimelineItem::Event(2),
+            TimelineItem::Entry(1),
+            TimelineItem::Event(0),
+        ];
+        assert_eq!(timeline(&entries, &events, true, true), oldest);
+        let mut newest = oldest.to_vec();
+        newest.reverse();
+        assert_eq!(timeline(&entries, &events, true, false), newest);
+    }
+
+    #[test]
+    fn a_folded_timeline_keeps_the_picked_comments_and_the_newest_events() {
+        let entries = [entry(
+            "ann",
+            false,
+            "2026-01-01",
+            Some(ReviewState::ChangesRequested),
+        )];
+        let commit = || Happened::Commit {
+            oid: "a".into(),
+            headline: "x".into(),
+        };
+        let events: Vec<Event> = (10..30)
+            .map(|day| event("bob", &format!("2026-01-{day}"), commit()))
+            .collect();
+        let want: Vec<TimelineItem> = std::iter::once(TimelineItem::Entry(0))
+            .chain((10..20).map(TimelineItem::Event))
+            .collect();
+        assert_eq!(timeline(&entries, &events, false, true), want);
     }
 
     #[test]

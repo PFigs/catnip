@@ -325,9 +325,9 @@ pub fn sample(s: &mut App) {
         threads: vec![open, resolved, locked, moved, gone],
         truncated: false,
         activity: [
-            ("2026-11-14T17:00:00Z", "eli", Happened::Comment),
+            ("2026-11-14T13:00:00Z", "dee", Happened::Comment),
             (
-                "2026-11-14T16:00:00Z",
+                "2026-11-14T12:00:00Z",
                 "bob",
                 Happened::Review(ReviewState::ChangesRequested),
             ),

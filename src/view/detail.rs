@@ -14,7 +14,7 @@ use rune_kit::{
 
 use crate::app::{self, App, Item};
 use crate::github::{Detail, Draft, Thread};
-use crate::model::{self, Entry, Event, Happened, Pr, ReviewState, age};
+use crate::model::{self, Entry, Event, Happened, Pr, ReviewState, TimelineItem, age};
 use crate::store;
 
 static TREE: Icon = Icon {
@@ -353,29 +353,24 @@ fn description(s: &App, e: &Entry, now: i64, k: &Kit) -> El {
     panel(k, col().w_full().gap(8.0).child(by).child(body)).key("description")
 }
 
-/// "Comments", their count, and the switch between the newest and the oldest first.
-fn comments_header(count: usize, oldest_first: bool, activity: bool, k: &Kit) -> El {
-    let tabs = [format!("Comments {count}"), "Activity".to_owned()];
-    let tab = SegmentedControl::new(&tabs, Some(usize::from(activity)))
-        .fit()
-        .on_pick(|s: &mut App, i, _| s.activity_open = i == 1)
-        .build(k)
-        .key("conversation-tab");
-    let header = row()
-        .w_full()
-        .gap(8.0)
-        .items_center()
-        .child(tab)
-        .child(el().grow(1.0));
-    if activity {
-        return header;
-    }
+/// "Conversation" and the switch between the newest and the oldest first.
+fn conversation_header(oldest_first: bool, k: &Kit) -> El {
     let order = SegmentedControl::new(&["Newest", "Oldest"], Some(usize::from(oldest_first)))
         .fit()
         .on_pick(|s: &mut App, i, _| s.set_oldest_first(i == 1))
         .build(k)
         .key("comment-order");
-    header.child(order)
+    row()
+        .w_full()
+        .gap(8.0)
+        .items_center()
+        .child(
+            text("Conversation")
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base),
+        )
+        .child(el().grow(1.0))
+        .child(order)
 }
 
 static COMMIT: Icon = Icon {
@@ -460,53 +455,44 @@ fn activity_row(e: &Event, now: i64, k: &Kit) -> El {
     .child(text(age(&e.at, now)).font(k.ty.small).color(k.c.text_faint))
 }
 
-fn activity(events: &[Event], now: i64, k: &Kit) -> El {
-    if events.is_empty() {
-        return text("No activity yet.").font(k.ty.ui).color(k.c.text_muted);
-    }
-    let rows = events.iter().enumerate();
-    col()
-        .w_full()
-        .gap(10.0)
-        .children(rows.map(|(i, e)| activity_row(e, now, k).key(format!("activity-{i}"))))
-}
-
 fn conversation(s: &App, d: &Detail, max_h: f32, k: &Kit) -> El {
     let now = store::now();
     let oldest_first = s.settings.oldest_first;
-    let mut comments = col().w_full().gap(12.0);
-    let shown = model::conversation(&d.entries, s.show_all, oldest_first);
-    for (i, &n) in shown.iter().enumerate() {
-        if i > 0 {
-            comments = comments.child(el().w_full().h(1.0).fill(k.c.border_muted));
+    let mut items = col().w_full().gap(12.0);
+    let shown = model::timeline(&d.entries, &d.activity, s.show_all, oldest_first);
+    let mut after_entry = false;
+    for (i, item) in shown.iter().enumerate() {
+        let is_entry = matches!(item, TimelineItem::Entry(_));
+        if i > 0 && (is_entry || after_entry) {
+            items = items.child(el().w_full().h(1.0).fill(k.c.border_muted));
         }
-        comments = comments.child(entry(s, format!("entry-{n}"), &d.entries[n], now, k));
+        items = items.child(match *item {
+            TimelineItem::Entry(n) => entry(s, format!("entry-{n}"), &d.entries[n], now, k),
+            TimelineItem::Event(n) => {
+                activity_row(&d.activity[n], now, k).key(format!("activity-{n}"))
+            }
+        });
+        after_entry = is_entry;
     }
-    let more = d.entries.len() - shown.len();
+    let more = model::timeline(&d.entries, &d.activity, true, oldest_first).len() - shown.len();
     if more > 0 {
         let show = Button::new(format!("Show {more} more"))
             .variant(ButtonVariant::GhostMuted)
             .on_press(|s: &mut App| s.show_all = true)
             .build(k);
-        comments = comments.child(row().child(show));
+        items = items.child(row().child(show));
     }
-    let mut list = col()
+    let list = col()
         .w_full()
         .px(20.0)
         .pb(12.0)
         .gap(16.0)
         .child(description(s, &d.description, now, k))
-        .child(comments_header(
-            d.entries.len(),
-            oldest_first,
-            s.activity_open,
-            k,
-        ));
-    list = match (s.activity_open, oldest_first) {
-        (true, _) => list.child(activity(&d.activity, now, k)),
-        // The comment box sits next to the newest comment.
-        (false, true) => list.child(comments).child(comment_box(s, k)),
-        (false, false) => list.child(comment_box(s, k)).child(comments),
+        .child(conversation_header(oldest_first, k));
+    // The comment box sits next to the newest item.
+    let list = match oldest_first {
+        true => list.child(items).child(comment_box(s, k)),
+        false => list.child(comment_box(s, k)).child(items),
     };
     col()
         .key("conversation")
