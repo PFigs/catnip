@@ -5,8 +5,7 @@ use std::borrow::Cow;
 use rune::{El, Icon, Spring, SpringPair, Transition, col, el, row, text};
 use rune_kit::shell::{RowStatus, Sidebar, SidebarHeader, SidebarRow};
 use rune_kit::{
-    Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Menu, MenuItem, SegmentedControl,
-    TextInput, glyphs,
+    Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Menu, MenuItem, TextInput, glyphs,
 };
 
 use super::{GEAR, REFRESH, SORT, ci_help, ci_icon, mark_icon, verdict_words};
@@ -175,24 +174,31 @@ fn graph_button(s: &App, k: &Kit) -> El {
         .key("graph")
 }
 
-/// To review, Acted on and All, which pick the PRs of the list.
-fn quick_filter(s: &App, k: &Kit) -> El {
-    let labels = Quick::ALL.map(Quick::label);
-    let at = Quick::ALL.iter().position(|q| *q == s.quick);
-    SegmentedControl::new(&labels, at)
-        .width(None)
-        .on_pick(|s: &mut App, i, _| s.set_quick(Quick::ALL[i]))
-        .build(k)
-        .help(labels[0])
-        .help_keys(["1"])
-        .help_row(labels[1])
-        .help_keys(["2"])
-        .help_row(labels[2])
-        .help_keys(["3"])
+/// To review, Acted on and All, which pick the PRs of the list. It sits in the drawer's part of
+/// the title bar, beside the drawer's toggle.
+pub fn quick_filter(s: &App, k: &Kit) -> El {
+    const KEYS: [&str; 3] = ["1", "2", "3"];
+    let buttons = Quick::ALL.iter().enumerate().map(|(i, &quick)| {
+        let variant = match s.quick == quick {
+            true => ButtonVariant::Contrast,
+            false => ButtonVariant::GhostMuted,
+        };
+        Button::new(quick.label())
+            .variant(variant)
+            .on_press(move |s: &mut App| s.set_quick(quick))
+            .build(k)
+            .help(quick.label())
+            .help_keys([KEYS[i]])
+            .key(format!("quick-{i}"))
+    });
+    row()
+        .gap(2.0)
+        .items_center()
+        .children(buttons)
         .key("quick-filter")
 }
 
-/// The quick filter over the refresh button, the PR search, and the sort and graph buttons.
+/// The refresh button left of the PR search, and the sort and graph buttons right of it.
 fn header(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let refresh = IconButton::new(&REFRESH)
         .variant(IconButtonVariant::GhostMuted)
@@ -201,19 +207,14 @@ fn header(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .on_press(|s: &mut App| s.refresh())
         .build(k)
         .key("refresh-all");
-    let tools = row()
+    row()
         .w_full()
         .items_center()
         .gap(4.0)
         .child(refresh)
         .child(search(s, k).grow(1.0))
         .child(sort_menu(s, k, layer))
-        .child(graph_button(s, k));
-    col()
-        .w_full()
-        .gap(8.0)
-        .child(quick_filter(s, k))
-        .child(tools)
+        .child(graph_button(s, k))
 }
 
 fn footer(s: &App, k: &Kit) -> El {

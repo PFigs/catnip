@@ -729,6 +729,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             |s: &mut App| &mut s.sidebar,
             drawer::view(s, &k, &mut layer),
         )
+        .sidebar_title(drawer::quick_filter(s, &k))
         .toolbar(toolbar)
         .titlebar_inset(cx.titlebar_inset())
         .sidebar_toggle(SidebarToggle::new().in_header())
@@ -821,6 +822,19 @@ mod tests {
         click(&mut rt, &item);
         assert!(rt.state.settings_open);
         assert_eq!(rt.state.settings_tab, crate::app::SettingsTab::Launch);
+    }
+
+    #[test]
+    fn a_press_on_the_quick_filter_in_the_title_bar_picks_it() {
+        let mut rt = runtime((1400.0, 900.0));
+        let all = find(&rt, "quick-2").expect("the All button");
+        assert!(
+            all.rect[1] + all.rect[3] <= 48.0,
+            "in the title bar: {:?}",
+            all.rect
+        );
+        click(&mut rt, &all);
+        assert_eq!(rt.state.quick, crate::model::Quick::All);
     }
 
     #[test]
