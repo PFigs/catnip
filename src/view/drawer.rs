@@ -5,13 +5,14 @@ use std::borrow::Cow;
 use rune::{El, Icon, Spring, SpringPair, Transition, col, el, row, text};
 use rune_kit::shell::{RowStatus, Sidebar, SidebarHeader, SidebarRow};
 use rune_kit::{
-    Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Menu, MenuItem, TextInput, glyphs,
+    Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Menu, MenuItem, SegmentedControl,
+    TextInput, glyphs,
 };
 
 use super::{GEAR, REFRESH, SORT, ci_help, ci_icon, mark_icon, verdict_words};
 use crate::app::{self, App};
 use crate::github::MAX_PAGES;
-use crate::model::{self, Row, Sort, age, mark};
+use crate::model::{self, Quick, Row, Sort, age, mark};
 use crate::store;
 
 const ROW: f32 = 48.0;
@@ -174,7 +175,24 @@ fn graph_button(s: &App, k: &Kit) -> El {
         .key("graph")
 }
 
-/// The refresh button left of the PR search, and the sort button right of it.
+/// To review, Acted on and All, which pick the PRs of the list.
+fn quick_filter(s: &App, k: &Kit) -> El {
+    let labels = Quick::ALL.map(Quick::label);
+    let at = Quick::ALL.iter().position(|q| *q == s.quick);
+    SegmentedControl::new(&labels, at)
+        .width(None)
+        .on_pick(|s: &mut App, i, _| s.set_quick(Quick::ALL[i]))
+        .build(k)
+        .help(labels[0])
+        .help_keys(["1"])
+        .help_row(labels[1])
+        .help_keys(["2"])
+        .help_row(labels[2])
+        .help_keys(["3"])
+        .key("quick-filter")
+}
+
+/// The quick filter over the refresh button, the PR search, and the sort and graph buttons.
 fn header(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let refresh = IconButton::new(&REFRESH)
         .variant(IconButtonVariant::GhostMuted)
@@ -183,14 +201,19 @@ fn header(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .on_press(|s: &mut App| s.refresh())
         .build(k)
         .key("refresh-all");
-    row()
+    let tools = row()
         .w_full()
         .items_center()
         .gap(4.0)
         .child(refresh)
         .child(search(s, k).grow(1.0))
         .child(sort_menu(s, k, layer))
-        .child(graph_button(s, k))
+        .child(graph_button(s, k));
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(quick_filter(s, k))
+        .child(tools)
 }
 
 fn footer(s: &App, k: &Kit) -> El {

@@ -12,13 +12,13 @@ use rune_kit::shell::{SidebarToggle, SplitView, Toolbar};
 use rune_kit::syntax::{Syntax, SyntaxTheme};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
-    Menu, MenuItem, PaletteSeed, SegmentedControl, Toast, ToastRegion, glyphs,
+    Menu, MenuItem, PaletteSeed, Toast, ToastRegion, glyphs,
 };
 
 use crate::app::App;
 use crate::github::Rerun;
 use crate::keys::{self, Hint};
-use crate::model::{Ci, Mark, Quick, ReviewState};
+use crate::model::{Ci, Mark, ReviewState};
 
 pub use sample::{booting, sample};
 
@@ -330,43 +330,20 @@ fn author_button(label: String, on: bool) -> Button {
     Button::new(label).variant(variant)
 }
 
-/// The width of the quick filter control.
-fn quick_width(k: &Kit) -> f32 {
-    let labels = Quick::ALL.map(Quick::label);
-    let widest = labels
-        .iter()
-        .map(|l| rune::text::measure(l, &[], k.ty.ui, None).0)
-        .fold(0.0, f32::max);
-    labels.len() as f32 * (widest + 24.0)
-}
-
-/// The quick filter and the author buttons that fit in `room` points; the rest go in "+N".
+/// The author buttons that fit in `room` points; the rest go in "+N".
 fn filters(s: &App, k: &Kit, room: f32, layer: &mut Vec<El>) -> El {
-    let labels = Quick::ALL.map(Quick::label);
-    let at = Quick::ALL.iter().position(|q| *q == s.quick);
-    let quick = SegmentedControl::new(&labels, at)
-        .fit()
-        .on_pick(|s: &mut App, i, _| s.set_quick(Quick::ALL[i]))
-        .build(k)
-        .help(labels[0])
-        .help_keys(["1"])
-        .help_row(labels[1])
-        .help_keys(["2"])
-        .help_row(labels[2])
-        .help_keys(["3"]);
-    let quick_width = quick_width(k);
     let groups = &s.settings.author_groups;
     let savable = !s.picked.is_empty() && !groups.values().any(|g| *g == s.picked);
     let width = |label: &str| rune::text::measure(label, &[], k.ty.ui_medium, None).0 + 24.0 + GAP;
     let icons = 2.0 * (FILTER_ICON + GAP);
     let mut pinned: f32 = groups.keys().map(|g| width(g)).sum::<f32>();
     // Too tight for the icons and "+N": save and clear move into the "+N" menu.
-    let icons_fit = room - quick_width - GAP - pinned - icons - MORE_WIDTH >= 0.0;
+    let icons_fit = room - pinned - icons - MORE_WIDTH >= 0.0;
     if icons_fit {
         pinned += icons;
     }
     let widths: Vec<f32> = s.authors.iter().map(|a| width(a)).collect();
-    let mut budget = room - quick_width - GAP - pinned;
+    let mut budget = room - pinned;
     if widths.iter().sum::<f32>() > budget {
         budget -= MORE_WIDTH;
     }
@@ -398,7 +375,7 @@ fn filters(s: &App, k: &Kit, room: f32, layer: &mut Vec<El>) -> El {
         .on_press(|s: &mut App| s.clear_authors())
         .build(k)
         .key("clear-authors");
-    let mut bar = row().gap(GAP).items_center().child(quick);
+    let mut bar = row().gap(GAP).items_center();
     if icons_fit {
         bar = bar.child(save).child(clear);
     }
@@ -726,7 +703,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let mut layer = Vec::new();
     let width = |r: [f32; 4]| r[2];
     // The room of the filters with a tight toolbar. The full one, with the CI label and the
-    // icon of Review, takes its part only when the quick filter and "+N" still fit.
+    // icon of Review, takes its part only when the save and clear buttons and "+N" still fit.
     let extra = rune::text::measure("CI", &[], k.ty.ui_medium, None).0 + 6.0 + ICON_ROOM;
     let full = cx.layout_with("ci-label", |_| ()).is_some();
     let room = cx.layout_with("toolbar/leading", width).unwrap_or(0.0)
@@ -734,7 +711,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         + if full { extra } else { 0.0 };
     // The form changes only past a margin, so a small error in `extra` cannot flip it each frame.
     let margin = if full { -SWITCH_MARGIN } else { SWITCH_MARGIN };
-    let tight = room - extra < quick_width(&k) + GAP + MORE_WIDTH + margin;
+    let tight = room - extra < 2.0 * (FILTER_ICON + GAP) + MORE_WIDTH + margin;
     let room = room - if tight { 0.0 } else { extra };
     let toolbar = Toolbar::new()
         .leading(filters(s, &k, room, &mut layer))
@@ -844,6 +821,17 @@ mod tests {
         click(&mut rt, &item);
         assert!(rt.state.settings_open);
         assert_eq!(rt.state.settings_tab, crate::app::SettingsTab::Launch);
+    }
+
+    #[test]
+    fn the_quick_filter_hides_with_the_pr_list() {
+        let mut rt = runtime((1400.0, 900.0));
+        assert!(find(&rt, "quick-filter").is_some());
+        rt.state.toggle_sidebar();
+        rt.invalidate();
+        settle(&mut rt);
+        let quick = find(&rt, "quick-filter");
+        assert!(quick.is_none_or(|e| e.inert || e.opacity == 0.0), "hidden");
     }
 
     fn typed(t: &str, shift: bool) -> KeyEvent {
@@ -1092,7 +1080,7 @@ mod tests {
     #[test]
     fn a_row_names_your_verdict_and_marks_new_commits() {
         let mut rt = runtime((1400.0, 1200.0));
-        rt.state.set_quick(Quick::All);
+        rt.state.set_quick(crate::model::Quick::All);
         rt.invalidate();
         settle(&mut rt);
         let row = |rt: &Runtime<App>, i: usize| {
