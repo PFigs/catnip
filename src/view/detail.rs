@@ -379,7 +379,8 @@ static COMMIT: Icon = Icon {
     body: r#"<circle cx="8" cy="8" r="2.6" stroke="currentColor" stroke-width="1.4" fill="none"/><path d="M1.5 8H5.4M10.6 8H14.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
 };
 
-/// One line of the activity: an icon, who, what, and how long ago.
+/// One line of the activity, centred and grey so that it reads apart from the comments: an
+/// icon, who, what, and how long ago.
 fn activity_row(e: &Event, now: i64, k: &Kit) -> El {
     let short = |oid: &str| oid.chars().take(7).collect::<String>();
     let (glyph, colour, words): (&Icon, _, String) = match &e.what {
@@ -435,44 +436,45 @@ fn activity_row(e: &Event, now: i64, k: &Kit) -> El {
     };
     let mut line = row()
         .w_full()
-        .gap(8.0)
+        .justify_center()
+        .gap(6.0)
         .items_center()
-        .child(icon(glyph, 14.0).color(colour));
+        .child(icon(glyph, 12.0).color(colour));
     if !e.who.is_empty() {
         line = line.child(
             text(e.who.clone())
-                .font(k.ty.ui_medium)
-                .color(k.c.text_base),
+                .font(k.ty.small_medium)
+                .color(k.c.text_muted),
         );
     }
     line.child(
         text(words)
-            .font(k.ty.ui)
+            .font(k.ty.small)
             .color(k.c.text_muted)
             .truncate()
-            .grow(1.0),
+            .shrink(),
     )
-    .child(text(age(&e.at, now)).font(k.ty.small).color(k.c.text_faint))
+    .child(
+        text(format!("· {}", age(&e.at, now)))
+            .font(k.ty.small)
+            .color(k.c.text_faint),
+    )
 }
 
 fn conversation(s: &App, d: &Detail, max_h: f32, k: &Kit) -> El {
     let now = store::now();
     let oldest_first = s.settings.oldest_first;
-    let mut items = col().w_full().gap(12.0);
+    let mut items = col().w_full().gap(10.0);
     let shown = model::timeline(&d.entries, &d.activity, s.show_all, oldest_first);
-    let mut after_entry = false;
-    for (i, item) in shown.iter().enumerate() {
-        let is_entry = matches!(item, TimelineItem::Entry(_));
-        if i > 0 && (is_entry || after_entry) {
-            items = items.child(el().w_full().h(1.0).fill(k.c.border_muted));
-        }
+    for item in &shown {
         items = items.child(match *item {
-            TimelineItem::Entry(n) => entry(s, format!("entry-{n}"), &d.entries[n], now, k),
+            TimelineItem::Entry(n) => {
+                panel(k, entry(s, format!("entry-{n}"), &d.entries[n], now, k))
+            }
             TimelineItem::Event(n) => {
                 activity_row(&d.activity[n], now, k).key(format!("activity-{n}"))
             }
         });
-        after_entry = is_entry;
     }
     let more = model::timeline(&d.entries, &d.activity, true, oldest_first).len() - shown.len();
     if more > 0 {
