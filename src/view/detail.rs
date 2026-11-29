@@ -96,9 +96,10 @@ static TERMINAL: Icon = Icon {
     body: r#"<path d="M3 4.5L6.5 8L3 11.5M8.5 12H13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
 
-/// The launch button of the PR header and its menu of actions; None without actions.
+/// The launch button of the PR header and its menu of actions, which leads to the launch
+/// settings; None on the web.
 fn launch_menu(s: &App, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
-    if cfg!(target_arch = "wasm32") || s.settings.actions.is_empty() {
+    if cfg!(target_arch = "wasm32") {
         return None;
     }
     let trigger = IconButton::new(&TERMINAL)
@@ -121,6 +122,14 @@ fn launch_menu(s: &App, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
         }
         menu = menu.item(item);
     }
+    let edit = match s.settings.actions.is_empty() {
+        true => MenuItem::new("Set up launch actions…"),
+        false => {
+            menu = menu.separator();
+            MenuItem::new("Edit launch actions…")
+        }
+    };
+    menu = menu.item(edit.on_select(|s: &mut App| s.open_launch_settings()));
     Some(
         menu.on_close(|s: &mut App| s.launch_menu = false)
             .build(k, layer),

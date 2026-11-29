@@ -4,12 +4,13 @@ use std::collections::BTreeSet;
 
 use rune::{El, col, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Keybind, Kit, TextArea,
-    TextInput, glyphs,
+    Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Keybind, Kit, Menu, MenuItem,
+    SegmentedControl, TextArea, TextInput, glyphs,
 };
 
-use crate::app::App;
+use crate::app::{App, SettingsTab};
 use crate::keys;
+use crate::launch;
 use crate::model::ReviewState;
 
 fn composer(s: &App, state: ReviewState, k: &Kit, layer: &mut Vec<El>) {
@@ -220,8 +221,26 @@ fn remove(label: &str, on: impl Fn(&mut App) + 'static, k: &Kit) -> El {
         .build(k)
 }
 
+/// The menu that fills the launcher with an example.
+fn examples(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
+    let trigger = Button::new("Start from")
+        .variant(ButtonVariant::Outline)
+        .on_press(|s: &mut App| s.examples_menu = !s.examples_menu)
+        .build(k)
+        .key("examples-menu");
+    let menu = Menu::new("examples").trigger(trigger).open(s.examples_menu);
+    let menu = launch::EXAMPLES.iter().fold(menu, |m, &(name, launcher)| {
+        m.item(MenuItem::new(name).on_select(move |s: &mut App| {
+            s.launch_edit.launcher = rune::TextEdit::new(launcher);
+            s.examples_menu = false;
+        }))
+    });
+    menu.on_close(|s: &mut App| s.examples_menu = false)
+        .build(k, layer)
+}
+
 /// The launch actions, the launcher that opens them, and the checkouts they run in.
-fn launch_section(s: &App, k: &Kit) -> El {
+fn launch_section(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let label = |t: &str| text(t.to_owned()).font(k.ty.ui_medium).color(k.c.text_base);
     let note = |t: &str| {
         text(t.to_owned())
@@ -232,16 +251,30 @@ fn launch_section(s: &App, k: &Kit) -> El {
     let e = &s.launch_edit;
     let launcher = field(
         &e.launcher,
-        "Launcher, such as kitty -e {command}",
+        "Launcher, such as kitty {command}",
         |s| &mut s.launch_edit.launcher,
         k,
     );
     let mut body = col()
         .w_full()
         .gap(10.0)
-        .child(label("Launch actions"))
-        .child(note("The launcher opens a terminal. {command} is the command of the action, and {label} names it."))
-        .child(launcher.w_full());
+        .child(label("Launcher"))
+        .child(note(
+            "The shell line that opens a terminal and runs the command of an action in it.",
+        ))
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .items_center()
+                .child(launcher.grow(1.0))
+                .child(examples(s, k, layer)),
+        )
+        .child(label("Actions"));
+    let pr = s.current();
+    if pr.is_none() && !e.actions.is_empty() {
+        body = body.child(note("Select a PR to see the line each action runs."));
+    }
     for (i, row_edit) in e.actions.iter().enumerate() {
         let at = |f| action_at(i, f);
         let line = row()
@@ -259,7 +292,16 @@ fn launch_section(s: &App, k: &Kit) -> El {
                 k,
             ));
         let prompt = field(&row_edit[3], "Prompt, such as Review {url}", at(3), k);
-        body = body.child(col().w_full().gap(6.0).child(line).child(prompt.w_full()));
+        let mut action = col().w_full().gap(6.0).child(line).child(prompt.w_full());
+        if let Some(pr) = pr {
+            let runs = text(format!("Runs: {}", e.preview(i, pr)))
+                .font(k.ty.mono)
+                .color(k.c.text_muted)
+                .wrap()
+                .key(format!("preview-{i}"));
+            action = action.child(runs);
+        }
+        body = body.child(action);
     }
     let add_action = Button::new("+ Action")
         .variant(ButtonVariant::GhostMuted)
@@ -269,9 +311,18 @@ fn launch_section(s: &App, k: &Kit) -> El {
                 .push(["", "", "", ""].map(rune::TextEdit::new))
         })
         .build(k);
-    body = body.child(row().child(add_action)).child(note(
-        "Placeholders: {repo} {name} {number} {url} {title} {author} {branch} {base} {dir} {prompt}",
-    ));
+    body = body
+        .child(row().child(add_action))
+        .child(label("Placeholders"));
+    body = launch::PLACEHOLDERS.iter().fold(body, |b, &(name, what)| {
+        b.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(text(name).font(k.ty.mono).color(k.c.text_base).w(140.0))
+                .child(note(what).grow(1.0)),
+        )
+    });
     body = body.child(label("Local checkouts")).child(note(
         "An action runs in a worktree of the PR, at <checkout>/.catnip/<branch>.",
     ));
@@ -328,6 +379,17 @@ fn settings(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .px(16.0)
         .pb(16.0)
         .child(label("PRs come from"));
+    let tab = usize::from(s.settings_tab == SettingsTab::Launch);
+    let tabs = SegmentedControl::new(&["PRs", "Launch"], Some(tab))
+        .fit()
+        .on_pick(|s: &mut App, i, _| {
+            s.settings_tab = match i {
+                1 => SettingsTab::Launch,
+                _ => SettingsTab::Prs,
+            }
+        })
+        .build(k)
+        .key("settings-tab");
     body = s
         .settings
         .scopes
@@ -396,14 +458,25 @@ fn settings(s: &App, k: &Kit, layer: &mut Vec<El>) {
                     .child(forget),
             );
     }
-    if cfg!(not(target_arch = "wasm32")) {
-        body = body.child(launch_section(s, k));
+    if cfg!(not(target_arch = "wasm32")) && s.settings_tab == SettingsTab::Launch {
+        body = col()
+            .gap(10.0)
+            .px(16.0)
+            .pb(16.0)
+            .child(launch_section(s, k, layer));
     }
     let save = Button::new("Save")
         .variant(ButtonVariant::Submit)
         .on_press(|s: &mut App| s.save_settings())
         .build(k);
     body = body.child(row().justify_end().child(save));
+    if cfg!(not(target_arch = "wasm32")) {
+        body = col()
+            .w_full()
+            .gap(12.0)
+            .child(row().px(16.0).child(tabs))
+            .child(body);
+    }
     Dialog::new("settings", "Settings")
         .open(true)
         .width(600.0)

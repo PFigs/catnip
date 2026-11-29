@@ -65,6 +65,7 @@ pub const SHEET: &[(&str, &[Line])] = &[
         &[
             (&["Space"], "Put a letter on each control"),
             (&["?"], "Show this list"),
+            (&[","], "Open Settings"),
             (&["Up"], "Make the cat jump, while the game shows"),
             (&["Down"], "Make the cat roll, while the game shows"),
             (
@@ -162,7 +163,7 @@ pub fn run(hint: Hint, s: &mut App, tx: &mut Tx) {
         }
         Hint::File(path) => s.jump_to_file(&path, tx),
         Hint::RefreshAll => s.refresh(),
-        Hint::Settings => s.settings_open = true,
+        Hint::Settings => s.open_settings(),
         Hint::Ci => s.ci_menu = !s.ci_menu,
         Hint::Review => s.review_menu = !s.review_menu,
         Hint::Approve => s.submit(ReviewState::Approved),

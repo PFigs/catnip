@@ -39,6 +39,43 @@ pub struct Editor {
     pub error: Option<String>,
 }
 
+/// The placeholders of the launcher and of an action, with what each one gives.
+pub const PLACEHOLDERS: [(&str, &str); 13] = [
+    (
+        "{command}",
+        "The command of the action, as words. For the launcher.",
+    ),
+    (
+        "{quoted_command}",
+        "The command as one word, for a launcher that takes a shell line.",
+    ),
+    ("{label}", "The repo, PR and action, such as api#12 Review."),
+    ("{dir}", "The worktree of the PR."),
+    ("{prompt}", "The prompt of the action. For the command."),
+    ("{url}", "The link to the PR."),
+    ("{repo}", "The repo as owner/repo."),
+    ("{name}", "The repo without its owner."),
+    ("{number}", "The PR number."),
+    ("{title}", "The PR title."),
+    ("{author}", "The PR author."),
+    ("{branch}", "The branch of the PR."),
+    ("{base}", "The branch the PR merges into."),
+];
+
+/// Launchers to start from, by the terminal they open.
+pub const EXAMPLES: [(&str, &str); 4] = [
+    (
+        "herdr, in a new workspace",
+        "p=$(herdr workspace create --cwd {dir} --label {label} --focus | jq -r .result.root_pane.pane_id) && herdr pane run \"$p\" {quoted_command}",
+    ),
+    ("kitty", "kitty --title {label} {command}"),
+    ("WezTerm", "wezterm start --cwd {dir} -- {command}"),
+    (
+        "tmux, in a new window",
+        "tmux new-window -c {dir} -n {label} {quoted_command}",
+    ),
+];
+
 impl Editor {
     pub fn new(settings: &Settings) -> Self {
         let actions = settings
@@ -62,24 +99,15 @@ impl Editor {
         let text = |e: &TextEdit| e.text.trim().to_owned();
         let mut actions = Vec::new();
         let mut keys = Vec::new();
-        for [name, key, command, prompt] in self.actions.iter().map(|row| row.each_ref().map(text))
-        {
-            if [&name, &key, &command, &prompt]
-                .iter()
-                .all(|t| t.is_empty())
-            {
+        for a in (0..self.actions.len()).map(|i| self.action(i)) {
+            if a == Action::default() {
                 continue;
             }
-            if let Err(e) = check_key(&key, &mut keys) {
+            if let Err(e) = check_key(&a.key, &mut keys) {
                 self.error = Some(e);
                 return false;
             }
-            actions.push(Action {
-                name,
-                key,
-                command,
-                prompt,
-            });
+            actions.push(a);
         }
         let checkouts = self.checkouts.iter().map(|row| row.each_ref().map(text));
         settings.checkouts = checkouts
@@ -90,6 +118,34 @@ impl Editor {
         settings.actions = actions;
         self.error = None;
         true
+    }
+
+    /// Action `i` as its fields read now.
+    fn action(&self, i: usize) -> Action {
+        let [name, key, command, prompt] =
+            self.actions[i].each_ref().map(|e| e.text.trim().to_owned());
+        Action {
+            name,
+            key,
+            command,
+            prompt,
+        }
+    }
+
+    /// The shell line that action `i` runs for `pr` once saved. Without a checkout of its repo,
+    /// the folder starts with `<checkout>`.
+    pub fn preview(&self, i: usize, pr: &Pr) -> String {
+        let checkout = self
+            .checkouts
+            .iter()
+            .find(|[r, _]| r.text.trim() == pr.repo);
+        let checkout = checkout.map_or(PathBuf::from("<checkout>"), |[_, p]| home(p.text.trim()));
+        line(
+            self.launcher.text.trim(),
+            &self.action(i),
+            pr,
+            &folder(&checkout, pr),
+        )
     }
 }
 
@@ -165,8 +221,14 @@ pub fn line(launcher: &str, action: &Action, pr: &Pr, dir: &Path) -> String {
     });
     fill(launcher, |key| match key {
         "command" => Some(command.clone()),
+        "quoted_command" => Some(quote(&command)),
         _ => field(key).map(|v| quote(&v)),
     })
+}
+
+/// The worktree folder of `pr` under `checkout`.
+pub fn folder(checkout: &Path, pr: &Pr) -> PathBuf {
+    checkout.join(".catnip").join(&pr.head_branch)
 }
 
 /// `path` with a leading `~` read as the home folder.
@@ -187,7 +249,7 @@ mod native {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use super::{Job, line};
+    use super::{Job, folder, line};
     use crate::model::Pr;
 
     /// How long a launcher has to fail before its launch counts as started. A launcher that
@@ -237,7 +299,7 @@ mod native {
     /// The worktree of `pr` under `checkout`, made from the PR head when it is missing. An
     /// existing one stays as it is, so the work in it is kept.
     pub fn worktree(checkout: &Path, pr: &Pr) -> Result<PathBuf, String> {
-        let dir = checkout.join(".catnip").join(&pr.head_branch);
+        let dir = folder(checkout, pr);
         if dir.exists() {
             return Ok(dir);
         }
@@ -426,6 +488,37 @@ mod tests {
                 "opus",
                 "Review https://github.com/acme/api/pull/1 on feat/x",
             ]
+        );
+    }
+
+    #[test]
+    fn the_quoted_command_is_one_word_that_reads_back_as_the_command() {
+        let prompt = r#"Review {url}; "now" $HOME `id`"#;
+        let line = line(
+            "{quoted_command}",
+            &action("claude {prompt}", prompt),
+            &pr("t"),
+            Path::new("/w"),
+        );
+        let one = words(&line);
+        assert_eq!(one.len(), 1);
+        let url = r#"Review https://github.com/acme/api/pull/1; "now" $HOME `id`"#;
+        assert_eq!(words(&one[0]), ["claude", url]);
+    }
+
+    #[test]
+    fn the_preview_is_the_line_a_launch_runs() {
+        let mut e = Editor::new(&Settings::default());
+        e.launcher = TextEdit::new("run {dir} {command}");
+        e.actions
+            .push(["Review", "", "claude {prompt}", "Review {url}"].map(TextEdit::new));
+        e.checkouts
+            .push(["acme/api", "/src/api"].map(TextEdit::new));
+        let a = action("claude {prompt}", "Review {url}");
+        let dir = Path::new("/src/api/.catnip/feat/x");
+        assert_eq!(
+            e.preview(0, &pr("t")),
+            line("run {dir} {command}", &a, &pr("t"), dir)
         );
     }
 }

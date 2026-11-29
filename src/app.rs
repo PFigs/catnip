@@ -172,6 +172,15 @@ pub struct Notice {
     pub failed: bool,
 }
 
+/// The tab the Settings dialog shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsTab {
+    /// Where PRs come from, and the author groups.
+    Prs,
+    /// The launcher, the launch actions and the checkouts.
+    Launch,
+}
+
 pub struct App {
     pub net: Net<Msg>,
     store: Store,
@@ -258,6 +267,9 @@ pub struct App {
     posting: Vec<(String, String, Draft)>,
     ci_action: Option<CiAction>,
     pub settings_open: bool,
+    pub settings_tab: SettingsTab,
+    /// The menu of launchers to start from is open.
+    pub examples_menu: bool,
     /// The PR graph shows in place of the PR pane.
     pub graph_open: bool,
     /// The conversation lists the activity of the PR in place of its comments.
@@ -477,6 +489,8 @@ impl App {
         }
         App {
             settings_open: cfg!(target_arch = "wasm32") && token.is_none(),
+            settings_tab: SettingsTab::Prs,
+            examples_menu: false,
             keys_open: false,
             graph_open: false,
             activity_open: false,
@@ -2546,7 +2560,14 @@ impl App {
 
     pub fn open_settings(&mut self) {
         self.settings_open = true;
+        self.settings_tab = SettingsTab::Prs;
         self.launch_edit = launch::Editor::new(&self.settings);
+    }
+
+    pub fn open_launch_settings(&mut self) {
+        self.launch_menu = false;
+        self.open_settings();
+        self.settings_tab = SettingsTab::Launch;
     }
 
     /// Runs launch action `i` for the open PR, in a worktree of its checkout.
@@ -2690,6 +2711,7 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         (Some('u'), true) => return s.step_thread(false, tx),
         (Some('/'), _) => s.open_pr_search(),
         (Some('?'), _) => s.keys_open = true,
+        (Some(','), false) => s.open_settings(),
         (Some('g'), false) => s.graph_open = !s.graph_open,
         (Some(' '), false) => s.start_hints(),
         _ => return plain_key(s, typed.filter(|_| !ev.mods.shift), ev, tx),
@@ -3054,6 +3076,23 @@ diff --git a/Cargo.lock b/Cargo.lock
         app.launch(0);
         assert!(app.net.launched.lock().unwrap().is_empty());
         assert!(app.toast.as_ref().is_some_and(|t| t.failed));
+    }
+
+    #[test]
+    fn settings_open_with_what_is_saved() {
+        let mut app = app(vec![]);
+        let mut tx = Tx::default();
+        app.open_settings();
+        app.launch_edit.launcher = TextEdit::new("unsaved");
+        app.close_settings();
+        assert!(on_key(&mut app, &key(","), &mut tx));
+        assert!(app.settings_open);
+        assert_eq!(app.launch_edit.launcher.text, "");
+        app.launch_edit.launcher = TextEdit::new("unsaved");
+        app.close_settings();
+        crate::keys::run(crate::keys::Hint::Settings, &mut app, &mut tx);
+        assert!(app.settings_open);
+        assert_eq!(app.launch_edit.launcher.text, "");
     }
 
     #[test]

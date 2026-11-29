@@ -815,6 +815,17 @@ mod tests {
         assert!(shown(&rt, "activity-") && !shown(&rt, "entry-"));
     }
 
+    #[test]
+    fn with_no_actions_the_launch_menu_opens_the_launch_tab() {
+        let mut rt = runtime((1400.0, 900.0));
+        let menu = find(&rt, "launch-menu").expect("the launch menu");
+        click(&mut rt, &menu);
+        let item = find(&rt, "launch-item0").expect("the set up item");
+        click(&mut rt, &item);
+        assert!(rt.state.settings_open);
+        assert_eq!(rt.state.settings_tab, crate::app::SettingsTab::Launch);
+    }
+
     fn typed(t: &str, shift: bool) -> KeyEvent {
         KeyEvent {
             key: Key::Text(t.into()),
@@ -1283,6 +1294,7 @@ mod tests {
                 // Closes what the key before opened, so that this key reaches the handler.
                 let s = &mut rt.state;
                 s.keys_open = false;
+                s.settings_open = false;
                 s.review = None;
                 s.pr_search.focused = false;
                 s.tree_search.focused = false;
