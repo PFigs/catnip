@@ -64,7 +64,9 @@ impl<M: Send + 'static> Net<M> {
         let inbox = self.inbox.clone();
         let waker = self.waker.clone();
         let started = rune::task::spawn("launch", move || {
-            inbox.lock().unwrap().push(done(crate::launch::start(&job)));
+            // Launch first: the UI thread reads the inbox while the launch runs.
+            let answer = done(crate::launch::start(&job));
+            inbox.lock().unwrap().push(answer);
             if let Some(wake) = waker {
                 wake();
             }
