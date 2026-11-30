@@ -838,6 +838,17 @@ mod tests {
     }
 
     #[test]
+    fn the_quick_filter_centers_on_the_pr_search() {
+        let rt = runtime((1400.0, 900.0));
+        let middle = |key: &str| {
+            let r = find(&rt, key).expect(key).rect;
+            r[0] + r[2] / 2.0
+        };
+        let (quick, search) = (middle("quick-filter"), middle("pr-search"));
+        assert!((quick - search).abs() <= 3.0, "{quick} against {search}");
+    }
+
+    #[test]
     fn the_quick_filter_hides_with_the_pr_list() {
         let mut rt = runtime((1400.0, 900.0));
         assert!(find(&rt, "quick-filter").is_some());

@@ -175,7 +175,7 @@ fn graph_button(s: &App, k: &Kit) -> El {
 }
 
 /// To review, Acted on and All, which pick the PRs of the list. It sits in the drawer's part of
-/// the title bar, beside the drawer's toggle.
+/// the title bar, beside the drawer's toggle, centered over the PR search.
 pub fn quick_filter(s: &App, k: &Kit) -> El {
     const KEYS: [&str; 3] = ["1", "2", "3"];
     let buttons = Quick::ALL.iter().enumerate().map(|(i, &quick)| {
@@ -191,11 +191,12 @@ pub fn quick_filter(s: &App, k: &Kit) -> El {
             .help_keys([KEYS[i]])
             .key(format!("quick-{i}"))
     });
-    row()
+    let buttons = row()
         .gap(2.0)
         .items_center()
         .children(buttons)
-        .key("quick-filter")
+        .key("quick-filter");
+    row().w_full().justify_center().child(buttons)
 }
 
 /// The refresh button left of the PR search, and the sort and graph buttons right of it.
