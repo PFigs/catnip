@@ -158,15 +158,7 @@ fn header(pr: &Pr, base: Option<&Pr>, detail: Option<&Detail>, launch: Option<El
         (Some(d), None) => facts.child(muted(format!("{} → {}", d.head_branch, d.base_branch))),
         (None, _) => facts,
     };
-    let refresh = IconButton::new(&super::REFRESH)
-        .variant(IconButtonVariant::GhostMuted)
-        .control_size(ControlSize::Mini)
-        .help("Refresh this PR")
-        .shortcut("shift+r")
-        .on_press(|s: &mut App| s.reload())
-        .build(k)
-        .key("refresh-pr");
-    facts = facts.child(refresh).children(launch);
+    facts = facts.children(launch);
     col()
         .key("pr-header")
         .w_full()

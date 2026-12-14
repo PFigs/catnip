@@ -492,7 +492,12 @@ pub fn age(iso: &str, now: i64) -> String {
     let Some(t) = unix(iso) else {
         return String::new();
     };
-    let s = (now - t).max(0);
+    span(now - t)
+}
+
+/// "5m", "3h", "2d", "4mo" of `secs` seconds.
+pub fn span(secs: i64) -> String {
+    let s = secs.max(0);
     match s {
         0..3600 => format!("{}m", s / 60),
         3600..86_400 => format!("{}h", s / 3600),

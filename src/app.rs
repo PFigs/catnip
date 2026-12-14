@@ -239,6 +239,14 @@ pub struct App {
     patch: String,
     /// The files of the shown diff whose whole text was asked for, by path.
     texts_asked: BTreeSet<String>,
+    /// The files open before a reload with new commits, by path, to open again in its diff.
+    reopen: Vec<String>,
+    /// The file of the diff to scroll to at the next `poll`.
+    scroll_file: Option<usize>,
+    /// When the open PR, or the list with no PR open, last arrived, in seconds since 1970.
+    pub loaded_at: Option<i64>,
+    /// The age of `loaded_at` in minutes the view last showed.
+    age_minutes: Option<i64>,
     pub diff_ready: bool,
     pub diff_error: Option<String>,
     /// The files of the shown diff by path, each with its added and removed line counts.
@@ -450,6 +458,16 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         tx.scroll_into_view(id);
     }
     s.fetch_texts();
+    if let Some(file) = s.scroll_file.take() {
+        s.diff.scroll_to_file(file, tx);
+    }
+    if let Some(at) = s.loaded_at {
+        // The Refresh button tells the age of what shows, in minutes.
+        let secs = (crate::store::now() - at).max(0);
+        changed |= s.age_minutes != Some(secs / 60);
+        s.age_minutes = Some(secs / 60);
+        tx.wake_after(std::time::Duration::from_secs((60 - secs % 60) as u64));
+    }
     if s.loading && s.prs.is_empty() {
         // Rune lands every entrance of the first frame at once, so the first stack waits.
         let due = *s.boot_due.get_or_insert(now + 0.15);
@@ -533,6 +551,10 @@ impl App {
             diff: split(DiffState::new(Vec::new())),
             patch: String::new(),
             texts_asked: BTreeSet::new(),
+            reopen: Vec::new(),
+            scroll_file: None,
+            loaded_at: None,
+            age_minutes: None,
             diff_ready: false,
             diff_error: None,
             tree: TreeModel::new(),
@@ -771,6 +793,7 @@ impl App {
                     return self.show_pages(self.incoming.clone(), false);
                 }
                 self.loading = false;
+                self.loaded_at = Some(crate::store::now());
                 self.capped = next == Next::PastCap;
                 let prs = std::mem::take(&mut self.incoming);
                 self.show_pages(prs, true);
@@ -826,6 +849,10 @@ impl App {
                     matches!(pair, (Some(old), Some(new)) if old.base_commit == new.base_commit);
                 if !same_head {
                     self.add_comment();
+                    self.reopen = self.open_files();
+                }
+                if answer.is_ok() {
+                    self.loaded_at = Some(crate::store::now());
                 }
                 if let (Ok(d), Some(id)) = (&answer, &self.selected)
                     && let Some(pr) = self.prs.iter_mut().find(|p| &p.id == id)
@@ -981,6 +1008,11 @@ impl App {
         self.annotate();
     }
 
+    /// A refresh of the list or of the open PR is on the way.
+    pub fn refreshing(&self) -> bool {
+        self.loading || self.detail_due
+    }
+
     /// Loads the open PR again. Answers still on the way for the earlier load are dropped.
     pub fn reload(&mut self) {
         if let Some(id) = self.selected.clone() {
@@ -1086,10 +1118,32 @@ impl App {
         self.find_at = None;
     }
 
-    /// Shows a new diff with every file folded.
+    /// The paths of the open files of the shown diff, the one at the top first.
+    fn open_files(&self) -> Vec<String> {
+        let top = self.diff.visible_file();
+        let open = |&f: &usize| !self.diff.collapsed(f);
+        let files = self.diff.files();
+        let rest = (0..files.len()).filter(|&f| f != top);
+        let order = std::iter::once(top)
+            .filter(|&f| f < files.len())
+            .chain(rest);
+        order
+            .filter(open)
+            .map(|f| files[f].path().to_owned())
+            .collect()
+    }
+
+    /// Shows a new diff with every file folded, but the files open before a reload with new
+    /// commits, scrolled to the one that was at the top.
     pub(crate) fn show_files(&mut self, files: Vec<FileDiff>) {
         self.replace_diff(files);
-        self.diff.set_collapsed_where(|_| true);
+        let reopen = std::mem::take(&mut self.reopen);
+        let open: Vec<usize> = reopen
+            .iter()
+            .filter_map(|p| self.diff.file_index(p))
+            .collect();
+        self.diff.set_collapsed_where(|f| !open.contains(&f));
+        self.scroll_file = open.first().copied();
         self.diff_ready = true;
         self.annotate();
     }
@@ -1998,6 +2052,7 @@ impl App {
     /// Leaves no PR open. Answers still on the way for the old one are dropped.
     fn close_pr(&mut self) {
         self.load += 1;
+        self.reopen.clear();
         self.detail_due = false;
         self.thread_at = None;
         self.opened_threads.clear();
@@ -3695,6 +3750,29 @@ diff --git a/Cargo.lock b/Cargo.lock
             !app.diff.files()[0].expandable(),
             "a text that does not hold the hunk"
         );
+    }
+
+    #[test]
+    fn a_reload_with_new_commits_opens_the_files_that_were_open() {
+        let mut app = app(vec![pr("A", "a1"), pr("B", "b1")]);
+        open_with(&mut app, "A", "a1", TREE_PATCH);
+        app.diff.set_collapsed(1, false);
+        app.diff.set_collapsed(3, false);
+
+        app.reload();
+        app.apply(Msg::Detail {
+            load: app.load,
+            answer: Ok(detail("a2")),
+        });
+        assert!(app.diff.files().is_empty(), "the old diff goes");
+        app.apply(Msg::Diff {
+            load: app.load,
+            answer: Ok(TREE_PATCH.replace("version = 2", "version = 3")),
+        });
+        assert_eq!(folded(&app), [true, false, true, false]);
+
+        open(&mut app, "B", "b1");
+        assert_eq!(folded(&app), [true], "another PR opens folded");
     }
 
     #[test]

@@ -622,6 +622,34 @@ fn review_controls(s: &App, k: &Kit, tight: bool, layer: &mut Vec<El>) -> El {
         .child(approve)
 }
 
+/// The button that reloads the list and the open PR, with the age of what shows beside it.
+fn refresh_button(s: &App, k: &Kit) -> El {
+    let label = if s.refreshing() {
+        "Refreshing…"
+    } else {
+        "Refresh"
+    };
+    let button = Button::new(label)
+        .variant(ButtonVariant::Outline)
+        .icon(&REFRESH)
+        .help("Reload the PR list and the open PR")
+        .shortcut("r")
+        .on_press(|s: &mut App| s.refresh())
+        .build(k)
+        .key("refresh-all");
+    let age = s.loaded_at.map(|at| match crate::store::now() - at {
+        0..60 => "Loaded just now".to_owned(),
+        secs => format!("Loaded {} ago", crate::model::span(secs)),
+    });
+    let age = age.map(|t| {
+        text(t)
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .key("loaded-age")
+    });
+    row().gap(8.0).items_center().children(age).child(button)
+}
+
 fn toast(s: &App, k: &Kit) -> Option<El> {
     let notice = s.toast.as_ref()?;
     let (glyph, color) = if notice.failed {
@@ -713,9 +741,14 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let margin = if full { -SWITCH_MARGIN } else { SWITCH_MARGIN };
     let tight = room - extra < 2.0 * (FILTER_ICON + GAP) + MORE_WIDTH + margin;
     let room = room - if tight { 0.0 } else { extra };
+    let trailing = row()
+        .gap(8.0)
+        .items_center()
+        .child(review_controls(s, &k, tight, &mut layer))
+        .child(refresh_button(s, &k));
     let toolbar = Toolbar::new()
         .leading(filters(s, &k, room, &mut layer))
-        .trailing(review_controls(s, &k, tight, &mut layer));
+        .trailing(trailing);
     let main = match s.graph_open {
         true => graph::view(s, &k),
         false => cat::over(s, detail::view(s, cx, &k, &mut layer), &k),
@@ -835,6 +868,17 @@ mod tests {
         );
         click(&mut rt, &all);
         assert_eq!(rt.state.quick, crate::model::Quick::All);
+    }
+
+    #[test]
+    fn the_refresh_button_sits_in_the_top_right_corner_and_refreshes() {
+        let mut rt = runtime((1400.0, 900.0));
+        let button = find(&rt, "refresh-all").expect("the Refresh button");
+        let [x, y, w, h] = button.rect;
+        assert!(y + h <= 48.0 && x + w >= 1400.0 - 24.0, "{:?}", button.rect);
+        rt.state.loading = false;
+        click(&mut rt, &button);
+        assert!(rt.state.refreshing());
     }
 
     #[test]
@@ -1518,7 +1562,17 @@ mod tests {
                 "on screen: {:?}",
                 approve.rect
             );
-            assert!(right > 900.0 - 40.0, "at the right end: {:?}", approve.rect);
+            let refresh = find(rt, "refresh-all").expect("the Refresh button");
+            assert!(
+                right <= refresh.rect[0],
+                "left of Refresh: {:?}",
+                approve.rect
+            );
+            assert!(
+                refresh.rect[0] + refresh.rect[2] > 900.0 - 40.0,
+                "Refresh at the right end: {:?}",
+                refresh.rect
+            );
             let filters = find(rt, "filters").expect("the filters");
             let review = find(rt, "review-controls").expect("the review controls");
             assert!(
