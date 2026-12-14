@@ -2,13 +2,13 @@
 
 use std::borrow::Cow;
 
-use rune::{El, Icon, Spring, SpringPair, Transition, col, el, row, text};
+use rune::{El, Icon, Spring, SpringPair, Transition, col, el, icon, row, text};
 use rune_kit::shell::{RowStatus, Sidebar, SidebarHeader, SidebarRow};
 use rune_kit::{
     Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Menu, MenuItem, TextInput, glyphs,
 };
 
-use super::{GEAR, SORT, ci_help, ci_icon, mark_icon, verdict_words};
+use super::{BUBBLE, GEAR, SORT, ci_help, ci_icon, mark_icon, verdict_words};
 use crate::app::{self, App};
 use crate::github::MAX_PAGES;
 use crate::model::{self, Quick, Row, Sort, age, mark};
@@ -58,6 +58,36 @@ fn pr_row(s: &App, i: usize, grouped: bool, now: i64, k: &Kit) -> El {
         r = r.badge(drafts.to_string());
     }
     r.build(k).key(pr.id.clone())
+}
+
+/// A row of the viewer's open threads: the latest comment, and where the thread is. A bubble
+/// marks a thread whose latest comment is someone else's.
+fn thread_row(s: &App, i: usize, now: i64, k: &Kit) -> El {
+    let t = &s.my_threads[i];
+    let repo = t.repo.rsplit('/').next().unwrap_or(&t.repo);
+    let file = t.path.rsplit('/').next().unwrap_or(&t.path);
+    let place = t.line.map_or(file.to_owned(), |l| format!("{file}:{l}"));
+    let subtitle = format!(
+        "{repo}#{} · {place} · {} {}",
+        t.number,
+        t.last.author,
+        age(&t.last.at, now)
+    );
+    let first_line = t.last.body.lines().next().unwrap_or_default().to_owned();
+    let mut r = SidebarRow::new(first_line)
+        .height(ROW)
+        .subtitle(subtitle)
+        .select_only()
+        .selected(s.picked_thread.as_ref() == Some(&t.id))
+        .on_select(move |s: &mut App, tx| {
+            s.open_my_thread(i);
+            tx.blur();
+        });
+    if t.last.author != s.me {
+        let bubble = icon(&BUBBLE, 14.0).color(k.c.bg_accent);
+        r = r.status(RowStatus::Other(bubble.help("Someone answered after you")));
+    }
+    r.build(k).key(format!("thread-{}", t.id))
 }
 
 /// One stack of placeholder PR cards: each drops in after the one above it. Stack 0 is the
@@ -113,6 +143,7 @@ fn row_key(s: &App, n: usize) -> Cow<'_, str> {
     match &s.rows[n] {
         Row::Pr(i) => Cow::Borrowed(s.prs[*i].id.as_str()),
         Row::Header { repo, .. } => Cow::Owned(format!("repo-{repo}")),
+        Row::Thread(i) => Cow::Owned(format!("thread-{}", s.my_threads[*i].id)),
     }
 }
 
@@ -177,7 +208,7 @@ fn graph_button(s: &App, k: &Kit) -> El {
 /// To review, Acted on and All, which pick the PRs of the list. It sits in the drawer's part of
 /// the title bar, beside the drawer's toggle, centered over the PR search.
 pub fn quick_filter(s: &App, k: &Kit) -> El {
-    const KEYS: [&str; 3] = ["1", "2", "3"];
+    const KEYS: [&str; 4] = ["1", "2", "3", "4"];
     let buttons = Quick::ALL.iter().enumerate().map(|(i, &quick)| {
         let variant = match s.quick == quick {
             true => ButtonVariant::Contrast,
@@ -219,6 +250,10 @@ fn footer(s: &App, k: &Kit) -> El {
     let found = || model::visible(&s.prs, &s.me, s.quick, &s.picked, query, s.settings.sort).len();
     let status = match (&s.error, s.loading, s.has_scope()) {
         (Some(e), _, _) => e.clone(),
+        (None, _, true) if s.quick == Quick::MyThreads => match s.threads_loading {
+            true => "Loading your open threads…".into(),
+            false => format!("{} open threads you wrote in", s.my_threads.len()),
+        },
         (None, true, _) => format!("Loading… {}", s.prs.len()),
         (None, false, false) => "Add a scope in Settings".into(),
         (None, false, true) if !query.is_empty() && found() == 0 => {
@@ -270,6 +305,7 @@ pub fn view(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         let grouped = matches!(s.rows.first(), Some(Row::Header { .. }));
         match &s.rows[n] {
             Row::Pr(i) => pr_row(s, *i, grouped, now, &kit),
+            Row::Thread(i) => thread_row(s, *i, now, &kit),
             Row::Header {
                 repo,
                 count,

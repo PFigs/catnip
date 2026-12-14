@@ -10,7 +10,7 @@ use rune_kit::{FileNode, FileTree, TreeModel};
 use crate::github::{self, Detail, Draft, Next, Rerun, Run, Thread, ThreadState, Viewer};
 use crate::keys;
 use crate::launch;
-use crate::model::{self, Entry, EntryKind, MyReview, Pr, Quick, ReviewState, Row, Sort};
+use crate::model::{self, Entry, EntryKind, MyReview, MyThread, Pr, Quick, ReviewState, Row, Sort};
 use crate::net::Net;
 use crate::store::{Settings, Store};
 
@@ -53,6 +53,11 @@ pub enum Msg {
         load: u64,
         path: String,
         answer: Result<String, String>,
+    },
+    /// The viewer's open review threads, for the list `generation`.
+    MyThreads {
+        generation: u64,
+        answer: Result<Vec<MyThread>, String>,
     },
     /// The detail of PR `id`, loaded ahead of its opening for the list `generation`.
     Ahead {
@@ -196,6 +201,13 @@ pub struct App {
     pub prs: Vec<Pr>,
     /// The pages of a refresh until its last page arrives.
     incoming: Vec<Pr>,
+    /// The viewer's open review threads, which the drawer lists on the My threads tab.
+    pub my_threads: Vec<MyThread>,
+    pub threads_loading: bool,
+    /// The thread of `my_threads` last opened.
+    pub picked_thread: Option<String>,
+    /// The thread to show once its PR and diff are in.
+    pending_thread: Option<String>,
     /// Indexes into `prs` the drawer lists, in order.
     pub shown: Vec<usize>,
     /// The rows of the drawer: the `shown` PRs under their repository headers.
@@ -468,6 +480,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         s.age_minutes = Some(secs / 60);
         tx.wake_after(std::time::Duration::from_secs((60 - secs % 60) as u64));
     }
+    changed |= s.show_pending_thread(tx);
     if s.loading && s.prs.is_empty() {
         // Rune lands every entrance of the first frame at once, so the first stack waits.
         let due = *s.boot_due.get_or_insert(now + 0.15);
@@ -529,6 +542,10 @@ impl App {
             suggestions: Vec::new(),
             prs: Vec::new(),
             incoming: Vec::new(),
+            my_threads: Vec::new(),
+            threads_loading: false,
+            picked_thread: None,
+            pending_thread: None,
             shown: Vec::new(),
             rows: Vec::new(),
             authors: Vec::new(),
@@ -733,6 +750,22 @@ impl App {
         self.reload();
         self.loading = true;
         self.fetch_page(0, None);
+        if self.quick == Quick::MyThreads {
+            self.fetch_my_threads();
+        }
+    }
+
+    fn fetch_my_threads(&mut self) {
+        self.threads_loading = true;
+        let generation = self.generation;
+        let me = self.me.clone();
+        self.net
+            .send(github::my_threads(&self.settings.scopes), move |a| {
+                Msg::MyThreads {
+                    generation,
+                    answer: a.and_then(|t| github::parse_my_threads(&t, &me)),
+                }
+            });
     }
 
     fn fetch_page(&mut self, page: usize, after: Option<String>) {
@@ -807,6 +840,15 @@ impl App {
             Msg::Viewer { answer: Err(e), .. } | Msg::Prs { answer: Err(e), .. } => {
                 self.loading = false;
                 self.error = Some(e);
+            }
+            Msg::MyThreads { generation, .. } if generation != self.generation => {}
+            Msg::MyThreads { answer, .. } => {
+                self.threads_loading = false;
+                match answer {
+                    Ok(threads) => self.my_threads = threads,
+                    Err(e) => self.notify(format!("The open threads did not load: {e}"), true),
+                }
+                self.refilter();
             }
             Msg::Ahead { generation, .. } | Msg::AheadDiff { generation, .. }
                 if generation != self.generation => {}
@@ -1342,6 +1384,10 @@ impl App {
         answer: Result<ThreadState, String>,
     ) {
         self.resolving.remove(thread);
+        if answer.as_ref().is_ok_and(|s| s.resolved) {
+            self.my_threads.retain(|t| t.id != thread);
+            self.refilter();
+        }
         if self.selected.as_deref() != Some(id) {
             self.cache.retain(|c| c.id != id);
             return;
@@ -1859,6 +1905,11 @@ impl App {
             });
             shown.insert(at, i);
         }
+        if self.quick == Quick::MyThreads {
+            self.rows = model::thread_rows(&self.my_threads, &self.pr_search.text);
+            self.shown = Vec::new();
+            return;
+        }
         let searching = !self.pr_search.text.trim().is_empty();
         self.rows = model::drawer_rows(
             &self.prs,
@@ -1880,7 +1931,39 @@ impl App {
 
     pub fn set_quick(&mut self, q: Quick) {
         self.quick = q;
+        if q == Quick::MyThreads && self.has_scope() && !self.me.is_empty() {
+            self.fetch_my_threads();
+        }
         self.refilter();
+    }
+
+    /// Opens the PR of thread `n` of `my_threads`, and shows the thread once the PR is in.
+    pub fn open_my_thread(&mut self, n: usize) {
+        let Some(t) = self.my_threads.get(n).cloned() else {
+            return;
+        };
+        self.picked_thread = Some(t.id.clone());
+        if self.pr(&t.pr_id).is_none() {
+            let name = format!("{}#{}", t.repo, t.number);
+            return self.notify(format!("{name} is not in the PR list"), true);
+        }
+        self.select(&t.pr_id);
+        self.pending_thread = Some(t.id);
+    }
+
+    /// Shows the thread `open_my_thread` asked for, once its PR's detail and diff are in.
+    fn show_pending_thread(&mut self, tx: &mut Tx) -> bool {
+        let (Some(id), Some(d), true) =
+            (&self.pending_thread, self.current_detail(), self.diff_ready)
+        else {
+            return false;
+        };
+        let n = d.threads.iter().position(|t| &t.id == id);
+        self.pending_thread = None;
+        if let Some(n) = n {
+            self.go_to(Item::Thread(n), tx);
+        }
+        true
     }
 
     pub fn toggle_author(&mut self, author: &str) {
@@ -2097,13 +2180,16 @@ impl App {
             .enumerate()
             .filter_map(|(n, r)| match r {
                 Row::Pr(i) => Some((n, *i)),
-                Row::Header { .. } => None,
+                Row::Header { .. } | Row::Thread(_) => None,
             })
             .collect()
     }
 
     /// Selects the PR `step` rows away in the drawer, over the PRs it lists, and returns its id.
     pub fn step(&mut self, step: isize) -> Option<String> {
+        if self.quick == Quick::MyThreads {
+            return self.step_my_thread(step);
+        }
         let listed = self.listed();
         let next = match self.current() {
             None => 0,
@@ -2128,6 +2214,30 @@ impl App {
         let id = self.prs[listed.get(next)?.1].id.clone();
         self.select(&id);
         Some(id)
+    }
+
+    /// Opens the thread `step` rows away from the one last opened in the drawer, and returns
+    /// the key of its row.
+    fn step_my_thread(&mut self, step: isize) -> Option<String> {
+        let listed: Vec<usize> = (self.rows.iter())
+            .filter_map(|r| match r {
+                Row::Thread(i) => Some(*i),
+                _ => None,
+            })
+            .collect();
+        let picked = self.picked_thread.as_ref();
+        let at = listed
+            .iter()
+            .position(|&i| Some(&self.my_threads[i].id) == picked);
+        let next = match at {
+            None => 0,
+            Some(at) => at
+                .saturating_add_signed(step)
+                .min(listed.len().saturating_sub(1)),
+        };
+        let &i = listed.get(next)?;
+        self.open_my_thread(i);
+        Some(format!("thread-{}", self.my_threads[i].id))
     }
 
     /// Puts review threads, unsent comments and the open comment box under their lines.
@@ -2891,6 +3001,7 @@ fn plain_key(s: &mut App, typed: Option<char>, ev: &KeyEvent, tx: &mut Tx) -> bo
         (Some('1'), _) => s.set_quick(Quick::ToReview),
         (Some('2'), _) => s.set_quick(Quick::ActedOn),
         (Some('3'), _) => s.set_quick(Quick::All),
+        (Some('4'), _) => s.set_quick(Quick::MyThreads),
         (Some('b'), _) => s.toggle_sidebar(),
         (Some('r'), _) => s.refresh(),
         (Some('o'), _) => {
@@ -3948,6 +4059,7 @@ diff --git a/Cargo.lock b/Cargo.lock
                         folded,
                     } => format!("{repo} {count}{}", if *folded { " folded" } else { "" }),
                     Row::Pr(i) => app.prs[*i].id.clone(),
+                    Row::Thread(i) => app.my_threads[*i].id.clone(),
                 })
                 .collect()
         };
@@ -4200,6 +4312,69 @@ diff --git a/Cargo.lock b/Cargo.lock
         }
     }
 
+    fn my_thread(id: &str, pr_id: &str) -> MyThread {
+        MyThread {
+            id: id.into(),
+            pr_id: pr_id.into(),
+            repo: "acme/api".into(),
+            number: 1,
+            title: pr_id.into(),
+            path: "src/lib.rs".into(),
+            line: Some(2),
+            last: Entry::default(),
+        }
+    }
+
+    /// The My threads tab with threads `T1` on PR A and `T2` on PR B.
+    fn on_my_threads(app: &mut App) {
+        app.set_quick(Quick::MyThreads);
+        assert!(
+            sent(app)
+                .iter()
+                .any(|r| r.body.as_ref().unwrap().contains("involves:@me")),
+            "the tab asks for the threads"
+        );
+        app.apply(Msg::MyThreads {
+            generation: app.generation,
+            answer: Ok(vec![my_thread("T1", "A"), my_thread("T2", "B")]),
+        });
+        assert_eq!(app.rows, [Row::Thread(0), Row::Thread(1)]);
+    }
+
+    #[test]
+    fn a_step_on_my_threads_opens_the_pr_and_shows_the_thread_once_it_is_in() {
+        let mut app = app(vec![pr("A", "a1"), pr("B", "b1")]);
+        on_my_threads(&mut app);
+        let mut tx = Tx::default();
+        assert_eq!(app.step(1).as_deref(), Some("thread-T1"));
+        assert_eq!(app.step(1).as_deref(), Some("thread-T2"));
+        assert_eq!(app.selected.as_deref(), Some("B"));
+        assert!(!app.show_pending_thread(&mut tx), "the PR is not in yet");
+        app.apply(Msg::Detail {
+            load: app.load,
+            answer: Ok(Detail {
+                threads: vec![thread("T2", "src/lib.rs", 2, false, false)],
+                ..detail("b1")
+            }),
+        });
+        app.apply(Msg::Diff {
+            load: app.load,
+            answer: Ok(PATCH.into()),
+        });
+        assert!(app.show_pending_thread(&mut tx));
+        assert_eq!(app.thread_at.as_deref(), Some("T2"));
+        assert!(!app.diff.collapsed(0), "its file opens");
+    }
+
+    #[test]
+    fn a_resolved_thread_leaves_my_threads() {
+        let mut app = app(vec![pr("A", "a1"), pr("B", "b1")]);
+        on_my_threads(&mut app);
+        app.apply(resolved("T1", Ok(DONE)));
+        assert_eq!(app.rows, [Row::Thread(0)]);
+        assert_eq!(app.my_threads[0].id, "T2");
+    }
+
     const DONE: github::ThreadState = github::ThreadState {
         resolved: true,
         can_resolve: false,
@@ -4370,7 +4545,7 @@ diff --git a/Cargo.lock b/Cargo.lock
                 .iter()
                 .filter_map(|r| match r {
                     Row::Pr(i) => Some(app.prs[*i].id.clone()),
-                    Row::Header { .. } => None,
+                    Row::Header { .. } | Row::Thread(_) => None,
                 })
                 .collect()
         };

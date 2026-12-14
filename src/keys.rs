@@ -20,6 +20,7 @@ pub const SHEET: &[(&str, &[Line])] = &[
             (&["1"], "To review"),
             (&["2"], "Acted on"),
             (&["3"], "All PRs"),
+            (&["4"], "My open threads"),
             (&["B"], "Show or hide the PR list"),
             (&["G"], "Show or hide the PR graph"),
             (&["R"], "Refresh all"),
@@ -111,7 +112,7 @@ pub fn targets(s: &App) -> Vec<(String, Hint)> {
     let mut all: Vec<(String, Hint)> = (s.rows.iter())
         .filter_map(|r| match r {
             Row::Pr(i) => Some(s.prs[*i].id.clone()),
-            Row::Header { .. } => None,
+            Row::Header { .. } | Row::Thread(_) => None,
         })
         .map(|id| (id.clone(), Hint::Pr(id)))
         .collect();

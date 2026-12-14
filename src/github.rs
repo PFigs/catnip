@@ -2,7 +2,9 @@
 
 use serde_json::{Value, json};
 
-use crate::model::{Ci, Entry, EntryKind, Event, Happened, MyReview, Pr, ReviewState, is_scope};
+use crate::model::{
+    Ci, Entry, EntryKind, Event, Happened, MyReview, MyThread, Pr, ReviewState, is_scope,
+};
 
 const GRAPHQL: &str = "https://api.github.com/graphql";
 /// Pages of 50 the PR list fetches at most.
@@ -152,6 +154,48 @@ pub fn prs(scopes: &[String], me: &str, after: Option<&str>) -> Request {
                 nodes { state commit { oid } } } } } } }",
         json!({ "q": search_query(scopes), "me": me, "after": after }),
     )
+}
+
+/// The review threads of the open PRs in the given scopes that the viewer takes part in.
+pub fn my_threads(scopes: &[String]) -> Request {
+    let q = search_query(scopes).replace("is:open", "is:open involves:@me");
+    graphql(
+        "query($q: String!) { search(query: $q, type: ISSUE, first: 50) {
+          nodes { ... on PullRequest { id number title repository { nameWithOwner }
+            reviewThreads(last: 100) { nodes { id isResolved path line
+              comments(last: 30) { nodes { id author { __typename login } body createdAt } } } } } } } }",
+        json!({ "q": q }),
+    )
+}
+
+/// The unresolved threads in which `me` wrote a comment, the one with the latest comment first.
+pub fn parse_my_threads(text: &str, me: &str) -> Result<Vec<MyThread>, String> {
+    let v = data(text)?;
+    let mut threads = Vec::new();
+    for pr in nodes(&v, "/search/nodes").filter(|n| n.get("id").is_some()) {
+        for t in nodes(pr, "/reviewThreads/nodes") {
+            let comments: Vec<Entry> = nodes(t, "/comments/nodes")
+                .map(|n| entry(n, "/createdAt", None, EntryKind::LineComment))
+                .collect();
+            let open = t["isResolved"].as_bool() == Some(false);
+            let mine = comments.iter().any(|c| c.author == me);
+            let Some(last) = comments.last().filter(|_| open && mine) else {
+                continue;
+            };
+            threads.push(MyThread {
+                id: str_at(t, "/id"),
+                pr_id: str_at(pr, "/id"),
+                repo: str_at(pr, "/repository/nameWithOwner"),
+                number: pr["number"].as_u64().unwrap_or_default(),
+                title: str_at(pr, "/title"),
+                path: str_at(t, "/path"),
+                line: t["line"].as_u64().map(|l| l as u32),
+                last: last.clone(),
+            });
+        }
+    }
+    threads.sort_by(|a, b| b.last.at.cmp(&a.last.at));
+    Ok(threads)
 }
 
 /// What follows a page of the PR list.
@@ -1241,6 +1285,31 @@ mod tests {
     }
 
     #[test]
+    fn my_threads_keeps_the_open_threads_i_wrote_in_newest_first() {
+        let comment = |who: &str, at: &str| json!({ "author": { "login": who }, "body": at, "createdAt": at });
+        let thread = |id: &str, resolved: bool, comments: Value| {
+            json!({ "id": id, "isResolved": resolved, "path": "a.rs", "line": 3,
+                    "comments": { "nodes": comments } })
+        };
+        let answer = json!({ "data": { "search": { "nodes": [{
+            "id": "PR", "number": 7, "title": "T", "repository": { "nameWithOwner": "o/r" },
+            "reviewThreads": { "nodes": [
+                thread("OLD", false, json!([comment("me", "2026-01-01"), comment("ann", "2026-01-02")])),
+                thread("NEW", false, json!([comment("bob", "2026-01-01"), comment("me", "2026-01-03")])),
+                thread("DONE", true, json!([comment("me", "2026-01-04")])),
+                thread("OTHERS", false, json!([comment("bob", "2026-01-05")])),
+            ] } }, {}] } } });
+        let threads = parse_my_threads(&answer.to_string(), "me").unwrap();
+        let ids: Vec<&str> = threads.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["NEW", "OLD"]);
+        assert_eq!(threads[1].last.author, "ann", "the latest comment");
+        assert_eq!(
+            (threads[0].pr_id.as_str(), threads[0].line),
+            ("PR", Some(3))
+        );
+    }
+
+    #[test]
     fn diff_request_names_the_base_and_head_commits_of_the_detail() {
         let d = parse_detail(&detail_answer().to_string()).unwrap();
         let req = diff("acme/api", &d);
@@ -1344,6 +1413,8 @@ mod tests {
             "{} fills in from its head text",
             file.path()
         );
+        let threads = parse_my_threads(&send(my_threads(&["repo:serde-rs/json".into()])), &me);
+        println!("{} open threads of mine", threads.unwrap().len());
         let actions = parse_runs(&send(runs(&pr.repo, &d.head_commit))).unwrap();
         assert!(!d.base_commit.is_empty() && !d.head_commit.is_empty());
         assert!(patch.starts_with("diff --git"), "{patch:.200}");
