@@ -52,6 +52,7 @@ pub const SHEET: &[(&str, &[Line])] = &[
             (&["U"], "Next open thread"),
             (&["Shift", "U"], "Previous open thread"),
             (&["Z"], "Fold or open every file"),
+            (&["E"], "Show the whole file at the top"),
             (&["T"], "Show or hide the file tree"),
             (&["Shift", "T"], "Search files"),
             (&["Down"], "Move from the file search into the tree"),

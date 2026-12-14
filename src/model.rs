@@ -3,6 +3,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 
+use rune_kit::diff::{FileDiff, FileStatus, LineKind, parse};
 use rune_kit::search::Fold;
 use serde::{Deserialize, Serialize};
 
@@ -539,9 +540,118 @@ pub fn relocate(hunk: &str, left: bool, lines: &[(u32, &str)]) -> Option<u32> {
     }
 }
 
+/// Whether `file` hides unchanged lines that its whole text can fill in.
+pub fn fillable(file: &FileDiff) -> bool {
+    let both_sides = matches!(file.status, FileStatus::Modified | FileStatus::Renamed);
+    both_sides && !file.binary && !file.hunks.is_empty() && !file.expandable()
+}
+
+/// `file` with its unchanged lines filled in from `text`, its whole text at the head commit, so
+/// every unchanged range can be expanded. None when the file has no lines to fill (added, deleted
+/// or binary) or when `text` does not hold the lines its hunks show.
+pub fn whole(file: &FileDiff, text: &str) -> Option<FileDiff> {
+    if !fillable(file) {
+        return None;
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let context = |n: usize| lines.get(n - 1).map(|t| (' ', *t, false));
+    // Each line of the full patch: its mark, its text, and whether the file ends after it
+    // without a line break.
+    let mut rows = Vec::new();
+    let mut next = 1;
+    for h in &file.hunks {
+        let first = (h.new_start + u32::from(h.new_count == 0)) as usize;
+        for n in next..first {
+            rows.push(context(n)?);
+        }
+        for l in &h.lines {
+            if l.new
+                .is_some_and(|n| lines.get(n as usize - 1) != Some(&l.text.as_str()))
+            {
+                return None;
+            }
+            let mark = match l.kind {
+                LineKind::Context => ' ',
+                LineKind::Added => '+',
+                LineKind::Removed => '-',
+            };
+            rows.push((mark, l.text.as_str(), l.no_newline));
+        }
+        next = first + h.new_count as usize;
+    }
+    for n in next..=lines.len() {
+        rows.push(context(n)?);
+    }
+    if next <= lines.len() && !text.ends_with('\n') {
+        rows.last_mut()?.2 = true;
+    }
+    let count = |side: char| rows.iter().filter(|r| r.0 == ' ' || r.0 == side).count();
+    let mut body = format!("@@ -1,{} +1,{} @@\n", count('-'), count('+'));
+    for (mark, text, end) in &rows {
+        body.push(*mark);
+        body.push_str(text);
+        body.push('\n');
+        if *end {
+            body.push_str("\\ No newline at end of file\n");
+        }
+    }
+    let patch = file.patch();
+    let head = &patch[..patch.find("\n@@")? + 1];
+    let folded = parse(&format!("{head}{body}")).pop()?.fold(3);
+    folded.expandable().then_some(folded)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Line 10 of a file of 20 lines changes.
+    const ONE_CHANGE: &str = "diff --git a/a.rs b/a.rs
+--- a/a.rs
++++ b/a.rs
+@@ -7,7 +7,7 @@
+ line 7
+ line 8
+ line 9
+-line 10
++line ten
+ line 11
+ line 12
+ line 13
+";
+
+    fn head_text() -> String {
+        (1..=20)
+            .map(|i| match i {
+                10 => "line ten\n".to_owned(),
+                _ => format!("line {i}\n"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn whole_fills_the_unchanged_lines_around_the_hunks() {
+        let file = &parse(ONE_CHANGE)[0];
+        let full = whole(file, &head_text()).unwrap();
+        assert!(full.expandable());
+        assert_eq!(full.hunks.len(), 1);
+        assert_eq!(
+            full.hunks[0].lines, file.hunks[0].lines,
+            "the same lines as the patch"
+        );
+        let old = full.text(rune_kit::diff::Side::Old).unwrap();
+        assert!(
+            old.contains("line 10\n") && old.contains("line 20\n"),
+            "{old}"
+        );
+    }
+
+    #[test]
+    fn whole_keeps_the_patch_when_the_text_does_not_hold_its_lines() {
+        let file = &parse(ONE_CHANGE)[0];
+        assert!(whole(file, &head_text().replace("line ten", "line 10")).is_none());
+        assert!(whole(file, "line 1\n").is_none(), "a shorter text");
+    }
 
     fn pr(id: &str, author: &str, last_commit: &str, reviews: &[(ReviewState, &str)]) -> Pr {
         Pr {

@@ -475,6 +475,27 @@ pub fn diff(repo: &str, detail: &Detail) -> Request {
     }
 }
 
+/// The whole text of the file at `path` in `repo` at `commit`.
+pub fn file_text(repo: &str, commit: &str, path: &str) -> Request {
+    let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
+    graphql(
+        "query($owner: String!, $name: String!, $expr: String!) {
+          repository(owner: $owner, name: $name) { object(expression: $expr) {
+            ... on Blob { text isTruncated } } } }",
+        json!({ "owner": owner, "name": name, "expr": format!("{commit}:{path}") }),
+    )
+}
+
+/// The file's text, or an error when GitHub gives none: a binary file, or one too large.
+pub fn parse_file_text(text: &str) -> Result<String, String> {
+    let v = data(text)?;
+    let blob = &v["repository"]["object"];
+    match (blob["text"].as_str(), blob["isTruncated"].as_bool()) {
+        (Some(t), Some(false)) => Ok(t.to_owned()),
+        _ => Err("GitHub gives no text for this file".into()),
+    }
+}
+
 /// A line comment written in this app, sent with the next review.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Draft {
@@ -1312,6 +1333,17 @@ mod tests {
         let pr = &list[0];
         let d = parse_detail(&send(detail(&pr.id))).unwrap();
         let patch = send(diff(&pr.repo, &d));
+        let file = rune_kit::diff::parse(&patch)
+            .into_iter()
+            .find(|f| f.status == rune_kit::diff::FileStatus::Modified && !f.binary)
+            .unwrap();
+        let text =
+            parse_file_text(&send(file_text(&pr.repo, &d.head_commit, file.path()))).unwrap();
+        assert!(
+            crate::model::whole(&file, &text).is_some(),
+            "{} fills in from its head text",
+            file.path()
+        );
         let actions = parse_runs(&send(runs(&pr.repo, &d.head_commit))).unwrap();
         assert!(!d.base_commit.is_empty() && !d.head_commit.is_empty());
         assert!(patch.starts_with("diff --git"), "{patch:.200}");
