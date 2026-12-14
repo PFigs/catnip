@@ -533,9 +533,7 @@ impl App {
             game_open: false,
             peek: None,
             peek_due: None,
-            peek_seed: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(1, |d| d.subsec_nanos() | 1),
+            peek_seed: crate::store::now() as u32 | 1,
             pane_height: 0.0,
             find_open: false,
             find_edit: TextEdit::new(""),
