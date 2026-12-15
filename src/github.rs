@@ -168,7 +168,8 @@ pub fn my_threads(scopes: &[String]) -> Request {
     )
 }
 
-/// The unresolved threads in which `me` wrote a comment, the one with the latest comment first.
+/// The unresolved threads in which `me` wrote a comment: first those whose latest comment is
+/// someone else's, then those `me` answered last, each the one with the latest comment first.
 pub fn parse_my_threads(text: &str, me: &str) -> Result<Vec<MyThread>, String> {
     let v = data(text)?;
     let mut threads = Vec::new();
@@ -194,7 +195,11 @@ pub fn parse_my_threads(text: &str, me: &str) -> Result<Vec<MyThread>, String> {
             });
         }
     }
-    threads.sort_by(|a, b| b.last.at.cmp(&a.last.at));
+    threads.sort_by(|a, b| {
+        (a.last.author == me)
+            .cmp(&(b.last.author == me))
+            .then(b.last.at.cmp(&a.last.at))
+    });
     Ok(threads)
 }
 
@@ -1285,7 +1290,7 @@ mod tests {
     }
 
     #[test]
-    fn my_threads_keeps_the_open_threads_i_wrote_in_newest_first() {
+    fn my_threads_puts_the_threads_that_wait_for_my_reply_first_newest_first() {
         let comment = |who: &str, at: &str| json!({ "author": { "login": who }, "body": at, "createdAt": at });
         let thread = |id: &str, resolved: bool, comments: Value| {
             json!({ "id": id, "isResolved": resolved, "path": "a.rs", "line": 3,
@@ -1298,13 +1303,14 @@ mod tests {
                 thread("NEW", false, json!([comment("bob", "2026-01-01"), comment("me", "2026-01-03")])),
                 thread("DONE", true, json!([comment("me", "2026-01-04")])),
                 thread("OTHERS", false, json!([comment("bob", "2026-01-05")])),
+                thread("LATE", false, json!([comment("me", "2026-01-01"), comment("bob", "2026-01-06")])),
             ] } }, {}] } } });
         let threads = parse_my_threads(&answer.to_string(), "me").unwrap();
         let ids: Vec<&str> = threads.iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, ["NEW", "OLD"]);
+        assert_eq!(ids, ["LATE", "OLD", "NEW"]);
         assert_eq!(threads[1].last.author, "ann", "the latest comment");
         assert_eq!(
-            (threads[0].pr_id.as_str(), threads[0].line),
+            (threads[2].pr_id.as_str(), threads[2].line),
             ("PR", Some(3))
         );
     }
