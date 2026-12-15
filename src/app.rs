@@ -48,6 +48,12 @@ pub enum Msg {
         load: u64,
         answer: Result<String, String>,
     },
+    /// The whole text at the head commit of the file at `path` of the shown diff.
+    FileText {
+        load: u64,
+        path: String,
+        answer: Result<String, String>,
+    },
     /// The detail of PR `id`, loaded ahead of its opening for the list `generation`.
     Ahead {
         generation: u64,
@@ -231,6 +237,8 @@ pub struct App {
     pub diff: DiffState,
     /// The patch text of the shown diff.
     patch: String,
+    /// The files of the shown diff whose whole text was asked for, by path.
+    texts_asked: BTreeSet<String>,
     pub diff_ready: bool,
     pub diff_error: Option<String>,
     /// The files of the shown diff by path, each with its added and removed line counts.
@@ -441,6 +449,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     if let Some(id) = s.reveal_row.take() {
         tx.scroll_into_view(id);
     }
+    s.fetch_texts();
     if s.loading && s.prs.is_empty() {
         // Rune lands every entrance of the first frame at once, so the first stack waits.
         let due = *s.boot_due.get_or_insert(now + 0.15);
@@ -523,6 +532,7 @@ impl App {
             detail: None,
             diff: split(DiffState::new(Vec::new())),
             patch: String::new(),
+            texts_asked: BTreeSet::new(),
             diff_ready: false,
             diff_error: None,
             tree: TreeModel::new(),
@@ -798,7 +808,8 @@ impl App {
             Msg::Ahead { id, .. } | Msg::AheadDiff { id, .. } => {
                 self.ahead.remove(&id);
             }
-            Msg::Detail { load, .. } | Msg::Diff { load, .. } if load != self.load => {}
+            Msg::Detail { load, .. } | Msg::Diff { load, .. } | Msg::FileText { load, .. }
+                if load != self.load => {}
             Msg::Detail { answer: Err(e), .. } if self.current_detail().is_some() => {
                 self.detail_due = false;
                 self.notify(format!("The PR did not reload: {e}"), true);
@@ -841,6 +852,7 @@ impl App {
                 }
                 Err(e) => self.diff_error = Some(e),
             },
+            Msg::FileText { path, answer, .. } => self.text_arrived(&path, answer),
             Msg::Submitted {
                 id,
                 head,
@@ -924,6 +936,49 @@ impl App {
                 load,
                 answer: a,
             });
+    }
+
+    /// Asks for the whole text of each open file of the shown diff that has none yet, so its
+    /// unchanged lines can be expanded. Each file is asked for once per diff.
+    fn fetch_texts(&mut self) {
+        let (Some(pr), Some(Ok(d))) = (self.current(), &self.detail) else {
+            return;
+        };
+        let (repo, head) = (pr.repo.clone(), d.head_commit.clone());
+        for f in 0..self.diff.files().len() {
+            let file = &self.diff.files()[f];
+            if self.diff.collapsed(f) || !model::fillable(file) {
+                continue;
+            }
+            let path = file.path().to_owned();
+            if !self.texts_asked.insert(path.clone()) {
+                continue;
+            }
+            let load = self.load;
+            let req = github::file_text(&repo, &head, &path);
+            self.net.send(req, move |a| Msg::FileText {
+                load,
+                path,
+                answer: a.and_then(|t| github::parse_file_text(&t)),
+            });
+        }
+    }
+
+    /// Shows a file of the diff with its whole text, unless the text does not fit its hunks.
+    fn text_arrived(&mut self, path: &str, answer: Result<String, String>) {
+        let Some(f) = self.diff.file_index(path) else {
+            return;
+        };
+        let Some(full) = answer
+            .ok()
+            .and_then(|t| model::whole(&self.diff.files()[f], &t))
+        else {
+            return;
+        };
+        self.diff.set_file(f, full);
+        self.find_matches = find_lines(self.diff.files(), &self.find_edit.text);
+        self.find_at = None;
+        self.annotate();
     }
 
     /// Loads the open PR again. Answers still on the way for the earlier load are dropped.
@@ -1026,6 +1081,7 @@ impl App {
         self.tree = FileTree::new().build(self.diff.files().iter().map(|f| (f.path(), changes(f))));
         self.tree.expand_all();
         self.tree_search.clear();
+        self.texts_asked.clear();
         self.find_matches = find_lines(self.diff.files(), &self.find_edit.text);
         self.find_at = None;
     }
@@ -2312,6 +2368,15 @@ impl App {
         self.diff.set_collapsed_where(|f| fold || noise[f]);
     }
 
+    /// `e`: shows every unchanged line of the file at the top, once its whole text is in.
+    fn show_whole_file(&mut self) {
+        let file = self.diff.visible_file();
+        let gaps = self.diff.files().get(file).map_or(0, |f| f.hunks.len() + 1);
+        for gap in 0..gaps {
+            self.diff.expand(file, gap, rune_kit::diff::Expand::All);
+        }
+    }
+
     /// `]` or `[`: shows the next or previous file, open.
     fn step_file(&mut self, forward: bool, tx: &mut Tx) -> bool {
         if !self.diff.next_file(forward, tx) {
@@ -2762,6 +2827,7 @@ fn plain_key(s: &mut App, typed: Option<char>, ev: &KeyEvent, tx: &mut Tx) -> bo
         (Some('f'), _) => s.conversation_open = !s.conversation_open,
         (Some('t'), _) if s.tree_fits() => s.toggle_tree(),
         (Some('z'), _) => s.fold_all(),
+        (Some('e'), _) => s.show_whole_file(),
         (Some('u'), _) => return s.step_thread(true, tx),
         (Some('n'), _) => return s.step_hunk(true, tx),
         (Some('p'), _) => return s.step_hunk(false, tx),
@@ -3566,6 +3632,69 @@ diff --git a/Cargo.lock b/Cargo.lock
         );
         on_key(&mut app, &key("z"), &mut tx);
         assert_eq!(folded(&app), [true; 4]);
+    }
+
+    /// The head text of `src/net/retry.rs` of `TREE_PATCH`, with lines after its hunk.
+    const RETRY_TEXT: &str =
+        "fn retry_send() {\n    Retry::new(5)\n}\n\nfn a() {}\nfn b() {}\nfn c() {}\nfn d() {}\n";
+
+    fn text_answer(app: &App, path: &str, text: &str) -> Msg {
+        Msg::FileText {
+            load: app.load,
+            path: path.into(),
+            answer: Ok(text.into()),
+        }
+    }
+
+    #[test]
+    fn an_open_file_asks_once_for_its_text_and_shows_it_in_its_fold() {
+        let mut app = app(vec![pr("A", "a1")]);
+        open_with(&mut app, "A", "a1", TREE_PATCH);
+        sent(&app);
+        app.fetch_texts();
+        assert!(sent(&app).is_empty(), "folded files ask for nothing");
+        app.diff.set_collapsed(0, false);
+        app.diff.set_collapsed(2, false);
+        app.fetch_texts();
+        app.fetch_texts();
+        let asked = sent(&app);
+        assert_eq!(
+            asked.len(),
+            1,
+            "the added file has no hidden lines; one ask per file"
+        );
+        assert!(
+            asked[0]
+                .body
+                .as_ref()
+                .unwrap()
+                .contains("a1:src/net/retry.rs")
+        );
+
+        app.apply(text_answer(&app, "src/net/retry.rs", RETRY_TEXT));
+        assert!(app.diff.files()[0].expandable());
+        assert!(
+            !app.diff.collapsed(0) && app.diff.collapsed(1),
+            "the folds stay"
+        );
+        on_key(&mut app, &key("e"), &mut Tx::default());
+        assert_eq!(app.diff.hidden(0, 1), Some(0), "e shows the whole file");
+    }
+
+    #[test]
+    fn a_text_for_an_earlier_load_or_another_version_of_the_file_is_dropped() {
+        let mut app = app(vec![pr("A", "a1")]);
+        open_with(&mut app, "A", "a1", TREE_PATCH);
+        let stale = text_answer(&app, "src/net/retry.rs", RETRY_TEXT);
+        app.reload();
+        app.apply(stale);
+        assert!(!app.diff.files()[0].expandable(), "an earlier load");
+        let other = RETRY_TEXT.replace("new(5)", "new(7)");
+        app.apply(text_answer(&app, "src/net/retry.rs", &other));
+        assert!(
+            !app.diff.files()[0].expandable(),
+            "a text that does not hold the hunk"
+        );
     }
 
     #[test]
