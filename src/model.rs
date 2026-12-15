@@ -210,16 +210,24 @@ pub enum Quick {
     ToReview,
     ActedOn,
     All,
+    /// The drawer lists the viewer's open review threads in place of PRs.
+    MyThreads,
 }
 
 impl Quick {
-    pub const ALL: [Quick; 3] = [Quick::ToReview, Quick::ActedOn, Quick::All];
+    pub const ALL: [Quick; 4] = [
+        Quick::ToReview,
+        Quick::ActedOn,
+        Quick::All,
+        Quick::MyThreads,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Quick::ToReview => "To review",
             Quick::ActedOn => "Acted on",
             Quick::All => "All",
+            Quick::MyThreads => "Threads",
         }
     }
 
@@ -227,7 +235,7 @@ impl Quick {
         match self {
             Quick::ToReview => matches!(mark, Mark::Todo | Mark::NewCommits(_)),
             Quick::ActedOn => matches!(mark, Mark::Acted(_)),
-            Quick::All => true,
+            Quick::All | Quick::MyThreads => true,
         }
     }
 }
@@ -268,6 +276,31 @@ pub enum Row {
         folded: bool,
     },
     Pr(usize),
+    /// A thread of the viewer's open threads, by its index in that list.
+    Thread(usize),
+}
+
+/// An unresolved review thread the viewer wrote in, on an open PR, with its latest comment.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MyThread {
+    pub id: String,
+    pub pr_id: String,
+    pub repo: String,
+    pub number: u64,
+    pub title: String,
+    pub path: String,
+    /// Its line in the diff; None for an outdated thread or a thread on a whole file.
+    pub line: Option<u32>,
+    pub last: Entry,
+}
+
+/// The drawer rows of the threads that match `search`.
+pub fn thread_rows(threads: &[MyThread], search: &str) -> Vec<Row> {
+    let text = |t: &MyThread| format!("{} {} {} {}", t.title, t.path, t.last.author, t.last.body);
+    (0..threads.len())
+        .filter(|&i| matches(&text(&threads[i]), search))
+        .map(Row::Thread)
+        .collect()
 }
 
 /// The rows of the drawer for the `shown` PRs. With more than one repository in the list, the
@@ -749,6 +782,7 @@ mod tests {
                 .map(|r| match r {
                     Row::Header { repo, .. } => repo,
                     Row::Pr(i) => prs[i].id.clone(),
+                    Row::Thread(_) => unreachable!("no thread rows here"),
                 })
                 .collect::<Vec<_>>()
                 .join(" ")
