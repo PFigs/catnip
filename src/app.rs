@@ -96,6 +96,12 @@ pub enum Msg {
         branch: Option<String>,
         answer: Result<(), String>,
     },
+    /// The answer to the merge of PR `id`, named `name`.
+    Merged {
+        id: String,
+        name: String,
+        answer: Result<(), String>,
+    },
     /// The answer to the delete of the branch of the closed PR `name`.
     BranchDeleted {
         name: String,
@@ -338,6 +344,8 @@ pub struct App {
     /// The close dialog is open; true when it also deletes the branch.
     pub closing: Option<bool>,
     pub close_sending: bool,
+    /// A merge of the open PR is on the way.
+    pub merge_sending: bool,
     /// The panel of threads on files the diff lacks is open.
     pub unplaced_open: bool,
     /// The file-tree column shows the list of threads in place of the files.
@@ -622,6 +630,7 @@ impl App {
             deleting: None,
             closing: None,
             close_sending: false,
+            merge_sending: false,
             delete_sending: false,
             unplaced_open: false,
             threads_pane: false,
@@ -955,6 +964,16 @@ impl App {
                 branch,
                 answer,
             } => self.closed(&id, name, branch, answer),
+            Msg::Merged { id, name, answer } => {
+                self.merge_sending = false;
+                match answer {
+                    Ok(()) => {
+                        self.drop_pr(&id);
+                        self.notify(format!("Merged {name}"), false);
+                    }
+                    Err(e) => self.notify(format!("Merge of {name} failed: {e}"), true),
+                }
+            }
             Msg::BranchDeleted { name, answer } => match answer {
                 Ok(()) => self.notify(format!("Closed {name} and deleted its branch"), false),
                 Err(e) => self.notify(
@@ -2103,6 +2122,42 @@ impl App {
         if let Err(e) = answer {
             return self.notify(format!("Close of {name} failed: {e}"), true);
         }
+        self.drop_pr(id);
+        match branch {
+            Some(branch) => self.net.send(github::delete_branch(&branch), move |a| {
+                Msg::BranchDeleted {
+                    name,
+                    answer: a.and_then(|t| github::parse_done(&t)),
+                }
+            }),
+            None => self.notify(format!("Closed {name}"), false),
+        }
+    }
+
+    /// Merges the open PR the way its detail allows, unless a merge is on the way.
+    pub fn merge(&mut self) {
+        let (Some(pr), Some(d)) = (self.current(), self.current_detail()) else {
+            return;
+        };
+        let Ok(method) = d.merge else {
+            return;
+        };
+        if self.merge_sending {
+            return;
+        }
+        let req = github::merge(&pr.id, &d.head_commit, method);
+        let id = pr.id.clone();
+        let name = self.pr_name(&id);
+        self.merge_sending = true;
+        self.net.send(req, move |a| Msg::Merged {
+            id,
+            name,
+            answer: a.and_then(|t| github::parse_done(&t)),
+        });
+    }
+
+    /// Takes the merged or closed PR `id` off the list, and opens the next one when it is open.
+    fn drop_pr(&mut self, id: &str) {
         if self.selected.as_deref() == Some(id) {
             let listed = self.listed();
             let at = listed.iter().position(|&(_, i)| self.prs[i].id == id);
@@ -2121,15 +2176,6 @@ impl App {
         self.cache.retain(|c| c.id != id);
         self.prs.retain(|p| p.id != id);
         self.refilter();
-        match branch {
-            Some(branch) => self.net.send(github::delete_branch(&branch), move |a| {
-                Msg::BranchDeleted {
-                    name,
-                    answer: a.and_then(|t| github::parse_done(&t)),
-                }
-            }),
-            None => self.notify(format!("Closed {name}"), false),
-        }
     }
 
     /// Leaves no PR open. Answers still on the way for the old one are dropped.
@@ -3160,6 +3206,7 @@ mod tests {
             can_update_branch: false,
             conflicts: false,
             can_close: false,
+            merge: Err("It is a draft"),
             branch_ref: None,
             description: Entry {
                 author: "ann".into(),
@@ -5139,6 +5186,45 @@ diff --git a/Cargo.lock b/Cargo.lock
         assert_eq!(shown_ids(&app), [order[0].as_str(), order[2].as_str()]);
         assert_eq!(app.selected.as_deref(), Some(order[2].as_str()));
         assert!(app.closing.is_none());
+    }
+
+    #[test]
+    fn a_merge_sends_the_head_it_saw_and_takes_the_pr_off_the_list() {
+        let mut app = app(vec![pr("A", "a1"), pr("B", "b1")]);
+        let order: Vec<String> = shown_ids(&app).iter().map(|&s| s.into()).collect();
+        app.select(&order[0]);
+        app.apply(Msg::Detail {
+            load: app.load,
+            answer: Ok(Detail {
+                merge: Ok("SQUASH"),
+                ..detail("h7")
+            }),
+        });
+        sent(&app);
+        app.merge();
+        app.merge();
+        let reqs = sent(&app);
+        assert_eq!(reqs.len(), 1, "one merge at a time");
+        let body = bodies(&reqs)[0];
+        assert!(
+            body.contains("mergePullRequest(") && body.contains("\"expectedHeadOid\":\"h7\""),
+            "{body}"
+        );
+        let merged = |answer| Msg::Merged {
+            id: order[0].clone(),
+            name: "acme/api#1".into(),
+            answer,
+        };
+        app.apply(merged(Err("Head branch was modified".into())));
+        assert!(app.toast.as_ref().unwrap().failed);
+        assert_eq!(shown_ids(&app).len(), 2, "a failed merge keeps the PR");
+
+        app.merge();
+        sent(&app);
+        app.apply(merged(Ok(())));
+        assert_eq!(shown_ids(&app), [order[1].as_str()]);
+        assert_eq!(app.selected.as_deref(), Some(order[1].as_str()));
+        assert!(!app.toast.as_ref().unwrap().failed);
     }
 
     #[test]
