@@ -335,6 +335,8 @@ fn filters(s: &App, k: &Kit, room: f32, layer: &mut Vec<El>) -> El {
     let groups = &s.settings.author_groups;
     let savable = !s.picked.is_empty() && !groups.values().any(|g| *g == s.picked);
     let width = |label: &str| rune::text::measure(label, &[], k.ty.ui_medium, None).0 + 24.0 + GAP;
+    // Refresh comes first and always shows.
+    let room = room - (FILTER_ICON + GAP);
     let icons = 2.0 * (FILTER_ICON + GAP);
     let mut pinned: f32 = groups.keys().map(|g| width(g)).sum::<f32>();
     // Too tight for the icons and "+N": save and clear move into the "+N" menu.
@@ -375,7 +377,7 @@ fn filters(s: &App, k: &Kit, room: f32, layer: &mut Vec<El>) -> El {
         .on_press(|s: &mut App| s.clear_authors())
         .build(k)
         .key("clear-authors");
-    let mut bar = row().gap(GAP).items_center();
+    let mut bar = row().gap(GAP).items_center().child(refresh_button(s, k));
     if icons_fit {
         bar = bar.child(save).child(clear);
     }
@@ -622,32 +624,40 @@ fn review_controls(s: &App, k: &Kit, tight: bool, layer: &mut Vec<El>) -> El {
         .child(approve)
 }
 
-/// The button that reloads the list and the open PR, with the age of what shows beside it.
+/// The button that reloads the list and the open PR. Its colour and its help tell the age of
+/// what shows.
 fn refresh_button(s: &App, k: &Kit) -> El {
-    let label = if s.refreshing() {
-        "Refreshing…"
-    } else {
-        "Refresh"
+    let age = s.loaded_at.map(|at| (crate::store::now() - at).max(0));
+    let help = match (s.refreshing(), age) {
+        (true, _) => "Refreshing…".to_owned(),
+        (false, None) => "Reload the PR list and the open PR".to_owned(),
+        (false, Some(0..60)) => "Reload the PR list and the open PR. Loaded just now".to_owned(),
+        (false, Some(secs)) => format!(
+            "Reload the PR list and the open PR. Loaded {} ago",
+            crate::model::span(secs)
+        ),
     };
-    let button = Button::new(label)
-        .variant(ButtonVariant::Outline)
-        .icon(&REFRESH)
-        .help("Reload the PR list and the open PR")
+    let mut tinted = k.clone();
+    tinted.c.icon_muted = age_color(k, age.filter(|_| !s.refreshing()));
+    IconButton::new(&REFRESH)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Large)
+        .label("Refresh")
+        .help(help)
         .shortcut("r")
         .on_press(|s: &mut App| s.refresh())
-        .build(k)
-        .key("refresh-all");
-    let age = s.loaded_at.map(|at| match crate::store::now() - at {
-        0..60 => "Loaded just now".to_owned(),
-        secs => format!("Loaded {} ago", crate::model::span(secs)),
-    });
-    let age = age.map(|t| {
-        text(t)
-            .font(k.ty.small)
-            .color(k.c.text_muted)
-            .key("loaded-age")
-    });
-    row().gap(8.0).items_center().children(age).child(button)
+        .build(&tinted)
+        .key("refresh-all")
+}
+
+/// Green for data under 10 minutes old, yellow under an hour, red past that.
+fn age_color(k: &Kit, age_secs: Option<i64>) -> Color {
+    match age_secs {
+        None => k.c.icon_muted,
+        Some(..600) => k.c.success.icon,
+        Some(..3600) => k.c.warning.icon,
+        Some(_) => k.c.danger.icon,
+    }
 }
 
 fn toast(s: &App, k: &Kit) -> Option<El> {
@@ -739,16 +749,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         + if full { extra } else { 0.0 };
     // The form changes only past a margin, so a small error in `extra` cannot flip it each frame.
     let margin = if full { -SWITCH_MARGIN } else { SWITCH_MARGIN };
-    let tight = room - extra < 2.0 * (FILTER_ICON + GAP) + MORE_WIDTH + margin;
+    let tight = room - extra < 3.0 * (FILTER_ICON + GAP) + MORE_WIDTH + margin;
     let room = room - if tight { 0.0 } else { extra };
-    let trailing = row()
-        .gap(8.0)
-        .items_center()
-        .child(review_controls(s, &k, tight, &mut layer))
-        .child(refresh_button(s, &k));
     let toolbar = Toolbar::new()
         .leading(filters(s, &k, room, &mut layer))
-        .trailing(trailing);
+        .trailing(review_controls(s, &k, tight, &mut layer));
     let main = match s.graph_open {
         true => graph::view(s, &k),
         false => cat::over(s, detail::view(s, cx, &k, &mut layer), &k),
@@ -871,14 +876,31 @@ mod tests {
     }
 
     #[test]
-    fn the_refresh_button_sits_in_the_top_right_corner_and_refreshes() {
+    fn the_refresh_button_sits_before_the_star_and_refreshes() {
         let mut rt = runtime((1400.0, 900.0));
         let button = find(&rt, "refresh-all").expect("the Refresh button");
+        let star = find(&rt, "save-group").expect("the star");
         let [x, y, w, h] = button.rect;
-        assert!(y + h <= 48.0 && x + w >= 1400.0 - 24.0, "{:?}", button.rect);
+        assert!(y + h <= 48.0 && x + w <= star.rect[0], "{:?}", button.rect);
         rt.state.loading = false;
         click(&mut rt, &button);
         assert!(rt.state.refreshing());
+    }
+
+    #[test]
+    fn the_refresh_icon_turns_from_green_to_yellow_to_red_as_the_data_ages() {
+        let k = kit(false);
+        let tone = |mins: i64| age_color(&k, Some(mins * 60));
+        assert_eq!(
+            [tone(9), tone(10), tone(59), tone(60)],
+            [
+                k.c.success.icon,
+                k.c.warning.icon,
+                k.c.warning.icon,
+                k.c.danger.icon
+            ]
+        );
+        assert_eq!(age_color(&k, None), k.c.icon_muted, "nothing loaded yet");
     }
 
     #[test]
@@ -1562,16 +1584,10 @@ mod tests {
                 "on screen: {:?}",
                 approve.rect
             );
-            let refresh = find(rt, "refresh-all").expect("the Refresh button");
             assert!(
-                right <= refresh.rect[0],
-                "left of Refresh: {:?}",
+                right > 900.0 - 40.0,
+                "Approve at the right end: {:?}",
                 approve.rect
-            );
-            assert!(
-                refresh.rect[0] + refresh.rect[2] > 900.0 - 40.0,
-                "Refresh at the right end: {:?}",
-                refresh.rect
             );
             let filters = find(rt, "filters").expect("the filters");
             let review = find(rt, "review-controls").expect("the review controls");
