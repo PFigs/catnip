@@ -96,7 +96,6 @@ pub enum Hint {
     Approve,
     RequestChanges,
     GitHub,
-    RefreshPr,
     Threads,
     Find,
     Tree,
@@ -124,7 +123,6 @@ pub fn targets(s: &App) -> Vec<(String, Hint)> {
         ("approve", Hint::Approve),
         ("request-changes", Hint::RequestChanges),
         ("pr-link", Hint::GitHub),
-        ("refresh-pr", Hint::RefreshPr),
         ("threads-button", Hint::Threads),
         ("find-button", Hint::Find),
         ("tree-button", Hint::Tree),
@@ -174,7 +172,6 @@ pub fn run(hint: Hint, s: &mut App, tx: &mut Tx) {
                 let _ = tx.open_url(&url);
             }
         }
-        Hint::RefreshPr => s.reload(),
         Hint::Threads => {
             s.step_thread(true, tx);
         }

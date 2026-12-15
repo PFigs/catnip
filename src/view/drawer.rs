@@ -8,7 +8,7 @@ use rune_kit::{
     Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Menu, MenuItem, TextInput, glyphs,
 };
 
-use super::{GEAR, REFRESH, SORT, ci_help, ci_icon, mark_icon, verdict_words};
+use super::{GEAR, SORT, ci_help, ci_icon, mark_icon, verdict_words};
 use crate::app::{self, App};
 use crate::github::MAX_PAGES;
 use crate::model::{self, Quick, Row, Sort, age, mark};
@@ -196,23 +196,17 @@ pub fn quick_filter(s: &App, k: &Kit) -> El {
         .items_center()
         .children(buttons)
         .key("quick-filter");
-    row().w_full().justify_center().child(buttons)
+    // The padding moves the buttons over the PR search, which the sort and graph buttons
+    // push left of the middle of the drawer.
+    row().w_full().justify_center().pr(24.0).child(buttons)
 }
 
-/// The refresh button left of the PR search, and the sort and graph buttons right of it.
+/// The PR search, and the sort and graph buttons right of it.
 fn header(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
-    let refresh = IconButton::new(&REFRESH)
-        .variant(IconButtonVariant::GhostMuted)
-        .help("Refresh all")
-        .shortcut("r")
-        .on_press(|s: &mut App| s.refresh())
-        .build(k)
-        .key("refresh-all");
     row()
         .w_full()
         .items_center()
         .gap(4.0)
-        .child(refresh)
         .child(search(s, k).grow(1.0))
         .child(sort_menu(s, k, layer))
         .child(graph_button(s, k))
