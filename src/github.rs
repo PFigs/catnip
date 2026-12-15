@@ -304,6 +304,8 @@ pub struct Detail {
     /// The head and the base conflict.
     pub conflicts: bool,
     pub can_close: bool,
+    /// The merge method GitHub takes now, or why it refuses a merge.
+    pub merge: Result<&'static str, &'static str>,
     /// The id of the head branch, when GitHub lets the viewer delete it.
     pub branch_ref: Option<String>,
     pub description: Entry,
@@ -321,6 +323,8 @@ pub fn detail(id: &str) -> Request {
         "query($id: ID!) { node(id: $id) { ... on PullRequest {
           id viewerCanUpdate body createdAt baseRefName headRefName baseRefOid headRefOid
           viewerCanUpdateBranch mergeable viewerCanClose viewerCanDeleteHeadRef headRef { id }
+          mergeStateStatus repository { viewerPermission squashMergeAllowed mergeCommitAllowed
+            rebaseMergeAllowed }
           author { __typename login }
           commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
           comments(last: 100) { pageInfo { hasPreviousPage }
@@ -417,6 +421,7 @@ pub fn parse_detail(text: &str) -> Result<Detail, String> {
         can_update_branch: pr["viewerCanUpdateBranch"].as_bool().unwrap_or_default(),
         conflicts: pr["mergeable"].as_str() == Some("CONFLICTING"),
         can_close: pr["viewerCanClose"].as_bool().unwrap_or_default(),
+        merge: merge_at(pr),
         branch_ref: pr["viewerCanDeleteHeadRef"]
             .as_bool()
             .unwrap_or_default()
@@ -773,6 +778,44 @@ pub fn close(pr_id: &str) -> Request {
     )
 }
 
+/// The merge method GitHub takes for `pr` now, the first its repo allows, or why it refuses.
+fn merge_at(pr: &Value) -> Result<&'static str, &'static str> {
+    let repo = &pr["repository"];
+    let may = matches!(
+        repo["viewerPermission"].as_str(),
+        Some("ADMIN" | "MAINTAIN" | "WRITE")
+    );
+    if !may {
+        return Err("You cannot merge in this repo");
+    }
+    match pr["mergeStateStatus"].as_str() {
+        Some("CLEAN" | "HAS_HOOKS" | "UNSTABLE") => {}
+        Some("DIRTY") => return Err("It conflicts with its base"),
+        Some("BLOCKED") => return Err("It needs a review or a check that passes"),
+        Some("BEHIND") => return Err("Its branch is behind its base"),
+        Some("DRAFT") => return Err("It is a draft"),
+        _ => return Err("GitHub is still checking it"),
+    }
+    [
+        ("squashMergeAllowed", "SQUASH"),
+        ("mergeCommitAllowed", "MERGE"),
+        ("rebaseMergeAllowed", "REBASE"),
+    ]
+    .into_iter()
+    .find(|(allowed, _)| repo[*allowed].as_bool() == Some(true))
+    .map(|(_, method)| method)
+    .ok_or("The repo allows no merge method")
+}
+
+/// Merges PR `pr_id` by `method`, unless its head moved past `head`.
+pub fn merge(pr_id: &str, head: &str, method: &str) -> Request {
+    graphql(
+        "mutation($input: MergePullRequestInput!) {
+          mergePullRequest(input: $input) { clientMutationId } }",
+        json!({ "input": { "pullRequestId": pr_id, "expectedHeadOid": head, "mergeMethod": method } }),
+    )
+}
+
 /// Deletes the branch whose ref id is `ref_id`.
 pub fn delete_branch(ref_id: &str) -> Request {
     graphql(
@@ -836,7 +879,9 @@ mod tests {
             "body": "Adds X.", "createdAt": "2026-01-01T00:00:00Z",
             "baseRefName": "main", "headRefName": "feat",
             "baseRefOid": "b0", "headRefOid": "h1",
-            "viewerCanUpdateBranch": true, "mergeable": "CONFLICTING",
+            "viewerCanUpdateBranch": true, "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY",
+            "repository": { "viewerPermission": "WRITE", "squashMergeAllowed": false,
+                            "mergeCommitAllowed": true, "rebaseMergeAllowed": true },
             "viewerCanClose": true, "viewerCanDeleteHeadRef": true, "headRef": { "id": "REF_1" },
             "author": { "__typename": "User", "login": "ann" },
             "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "FAILURE" } } }] },
@@ -866,6 +911,38 @@ mod tests {
                   "comments": { "nodes": [] } },
             ] },
         } } })
+    }
+
+    #[test]
+    fn a_clean_pr_merges_with_the_first_method_the_repo_allows_and_a_blocked_one_says_why() {
+        let merge_of = |state: &str, permission: &str, squash: bool| {
+            let mut answer = detail_answer();
+            let pr = &mut answer["data"]["node"];
+            pr["mergeStateStatus"] = json!(state);
+            pr["repository"]["viewerPermission"] = json!(permission);
+            pr["repository"]["squashMergeAllowed"] = json!(squash);
+            parse_detail(&answer.to_string()).unwrap().merge
+        };
+        assert_eq!(merge_of("CLEAN", "WRITE", true), Ok("SQUASH"));
+        assert_eq!(merge_of("UNSTABLE", "ADMIN", false), Ok("MERGE"));
+        assert!(
+            merge_of("BLOCKED", "WRITE", true)
+                .unwrap_err()
+                .contains("review")
+        );
+        assert!(
+            merge_of("CLEAN", "READ", true).is_err(),
+            "no right to merge"
+        );
+        let req = merge("PR_1", "h1", "SQUASH");
+        let body = req.body.unwrap();
+        assert!(body.contains("mergePullRequest("), "{body}");
+        assert!(
+            body.contains("\"pullRequestId\":\"PR_1\"")
+                && body.contains("\"expectedHeadOid\":\"h1\"")
+                && body.contains("\"mergeMethod\":\"SQUASH\""),
+            "{body}"
+        );
     }
 
     #[test]

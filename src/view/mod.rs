@@ -38,6 +38,12 @@ static REFRESH: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M12.5 6A5 5 0 1 0 13 9.5M12.5 2.5V6H9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
+/// Two branches that join: a merge.
+static MERGE: Icon = Icon {
+    name: "pr-merge",
+    view: 16.0,
+    body: r#"<circle cx="4.5" cy="3.5" r="1.75" stroke="currentColor" stroke-width="1.4" fill="none"/><circle cx="4.5" cy="12.5" r="1.75" stroke="currentColor" stroke-width="1.4" fill="none"/><circle cx="11.5" cy="9" r="1.75" stroke="currentColor" stroke-width="1.4" fill="none"/><path d="M4.5 5.25V10.75M4.5 5.25C4.5 7.5 6.5 9 9.75 9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none"/>"#,
+};
 static GEAR: Icon = Icon {
     name: "pr-gear",
     view: 16.0,
@@ -622,6 +628,33 @@ fn review_controls(s: &App, k: &Kit, tight: bool, layer: &mut Vec<El>) -> El {
         .child(menu)
         .child(request_changes)
         .child(approve)
+        .child(merge_button(s, k))
+}
+
+/// The button that merges the open PR at once, the way its repo allows. Its help tells why
+/// GitHub refuses a merge.
+fn merge_button(s: &App, k: &Kit) -> El {
+    let merge = s
+        .detail
+        .as_ref()
+        .and_then(|d| d.as_ref().ok())
+        .map(|d| d.merge);
+    let help = match (s.merge_sending, merge) {
+        (true, _) => "Merging…",
+        (false, None) => "Merge",
+        (false, Some(Ok("SQUASH"))) => "Squash and merge",
+        (false, Some(Ok("REBASE"))) => "Rebase and merge",
+        (false, Some(Ok(_))) => "Merge",
+        (false, Some(Err(why))) => why,
+    };
+    IconButton::new(&MERGE)
+        .control_size(ControlSize::Large)
+        .label("Merge")
+        .help(help)
+        .disabled(s.merge_sending || !matches!(merge, Some(Ok(_))))
+        .on_press(|s: &mut App| s.merge())
+        .build(k)
+        .key("merge")
 }
 
 /// The button that reloads the list and the open PR. Its colour and its help tell the age of
@@ -1584,10 +1617,16 @@ mod tests {
                 "on screen: {:?}",
                 approve.rect
             );
+            let merge = find(rt, "merge").expect("a Merge button");
             assert!(
-                right > 900.0 - 40.0,
-                "Approve at the right end: {:?}",
-                approve.rect
+                right <= merge.rect[0],
+                "Merge right of Approve: {:?}",
+                merge.rect
+            );
+            assert!(
+                merge.rect[0] + merge.rect[2] > 900.0 - 40.0,
+                "Merge at the right end: {:?}",
+                merge.rect
             );
             let filters = find(rt, "filters").expect("the filters");
             let review = find(rt, "review-controls").expect("the review controls");
