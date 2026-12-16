@@ -5,7 +5,8 @@ use std::borrow::Cow;
 use rune::{El, Icon, Spring, SpringPair, Transition, col, el, icon, row, text};
 use rune_kit::shell::{RowStatus, Sidebar, SidebarHeader, SidebarRow};
 use rune_kit::{
-    Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Menu, MenuItem, TextInput, glyphs,
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Menu, MenuItem,
+    TextInput, glyphs,
 };
 
 use super::{BUBBLE, GEAR, SORT, ci_help, ci_icon, mark_icon, verdict_words};
@@ -205,32 +206,44 @@ fn graph_button(s: &App, k: &Kit) -> El {
         .key("graph")
 }
 
-/// To review, Acted on and All, which pick the PRs of the list. It sits in the drawer's part of
-/// the title bar, beside the drawer's toggle, centered over the PR search.
+/// To review, Acted on, All and Threads, which pick what the list shows. They sit in the
+/// drawer's part of the title bar, as icons that line up with the PR search.
 pub fn quick_filter(s: &App, k: &Kit) -> El {
     const KEYS: [&str; 4] = ["1", "2", "3", "4"];
     let buttons = Quick::ALL.iter().enumerate().map(|(i, &quick)| {
-        let variant = match s.quick == quick {
-            true => ButtonVariant::Contrast,
-            false => ButtonVariant::GhostMuted,
+        let glyph = match quick {
+            Quick::ToReview => &glyphs::EYE,
+            Quick::ActedOn => &glyphs::CHECK,
+            Quick::All => &LIST,
+            Quick::MyThreads => &BUBBLE,
         };
-        Button::new(quick.label())
+        let variant = match s.quick == quick {
+            true => IconButtonVariant::Contrast,
+            false => IconButtonVariant::GhostMuted,
+        };
+        IconButton::new(glyph)
             .variant(variant)
+            .control_size(ControlSize::Large)
+            .label(quick.label())
             .on_press(move |s: &mut App| s.set_quick(quick))
             .build(k)
-            .help(quick.label())
             .help_keys([KEYS[i]])
             .key(format!("quick-{i}"))
     });
     let buttons = row()
-        .gap(2.0)
+        .gap(4.0)
         .items_center()
         .children(buttons)
         .key("quick-filter");
-    // The padding moves the buttons over the PR search, which the sort and graph buttons
-    // push left of the middle of the drawer.
-    row().w_full().justify_center().pr(24.0).child(buttons)
+    // The sidebar insets its header by 8 points, so the icons start where the PR search does.
+    row().w_full().pl(8.0).child(buttons)
 }
+
+static LIST: Icon = Icon {
+    name: "pr-list",
+    view: 16.0,
+    body: r#"<path d="M6 4H13M6 8H13M6 12H13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none"/><circle cx="3" cy="4" r="0.9" fill="currentColor"/><circle cx="3" cy="8" r="0.9" fill="currentColor"/><circle cx="3" cy="12" r="0.9" fill="currentColor"/>"#,
+};
 
 /// The PR search, and the sort and graph buttons right of it.
 fn header(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
