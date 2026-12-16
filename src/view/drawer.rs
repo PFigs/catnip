@@ -206,9 +206,14 @@ fn graph_button(s: &App, k: &Kit) -> El {
         .key("graph")
 }
 
-/// To review, Acted on, All and Threads, which pick what the list shows. They sit in the
-/// drawer's part of the title bar, as icons that line up with the PR search.
-pub fn quick_filter(s: &App, k: &Kit) -> El {
+/// The PR search, in the drawer's part of the title bar.
+pub fn title(s: &App, k: &Kit) -> El {
+    // The sidebar insets its header by 8 points, so the search starts where the icons do.
+    row().w_full().pl(8.0).child(search(s, k).grow(1.0))
+}
+
+/// To review, Acted on, All and Threads, which pick what the list shows.
+fn quick_filter(s: &App, k: &Kit) -> El {
     const KEYS: [&str; 4] = ["1", "2", "3", "4"];
     let buttons = Quick::ALL.iter().enumerate().map(|(i, &quick)| {
         let glyph = match quick {
@@ -225,18 +230,17 @@ pub fn quick_filter(s: &App, k: &Kit) -> El {
             .variant(variant)
             .control_size(ControlSize::Large)
             .label(quick.label())
+            .help(quick.label())
             .on_press(move |s: &mut App| s.set_quick(quick))
             .build(k)
             .help_keys([KEYS[i]])
             .key(format!("quick-{i}"))
     });
-    let buttons = row()
+    row()
         .gap(4.0)
         .items_center()
         .children(buttons)
-        .key("quick-filter");
-    // The sidebar insets its header by 8 points, so the icons start where the PR search does.
-    row().w_full().pl(8.0).child(buttons)
+        .key("quick-filter")
 }
 
 static LIST: Icon = Icon {
@@ -245,13 +249,14 @@ static LIST: Icon = Icon {
     body: r#"<path d="M6 4H13M6 8H13M6 12H13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none"/><circle cx="3" cy="4" r="0.9" fill="currentColor"/><circle cx="3" cy="8" r="0.9" fill="currentColor"/><circle cx="3" cy="12" r="0.9" fill="currentColor"/>"#,
 };
 
-/// The PR search, and the sort and graph buttons right of it.
+/// The list icons on the left, and the sort and graph buttons on the right.
 fn header(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     row()
         .w_full()
         .items_center()
         .gap(4.0)
-        .child(search(s, k).grow(1.0))
+        .child(quick_filter(s, k))
+        .child(el().grow(1.0))
         .child(sort_menu(s, k, layer))
         .child(graph_button(s, k))
 }
