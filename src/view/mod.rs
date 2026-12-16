@@ -937,14 +937,19 @@ mod tests {
     }
 
     #[test]
-    fn the_quick_filter_centers_on_the_pr_search() {
+    fn the_quick_filter_lines_up_with_the_pr_search_and_fits_over_it() {
         let rt = runtime((1400.0, 900.0));
-        let middle = |key: &str| {
-            let r = find(&rt, key).expect(key).rect;
-            r[0] + r[2] / 2.0
-        };
-        let (quick, search) = (middle("quick-filter"), middle("pr-search"));
-        assert!((quick - search).abs() <= 3.0, "{quick} against {search}");
+        let search = find(&rt, "pr-search").expect("the PR search").rect;
+        let first = find(&rt, "quick-0").expect("the first tab").rect;
+        let last = find(&rt, "quick-3").expect("the last tab").rect;
+        assert!(
+            (first[0] - search[0]).abs() <= 1.0,
+            "{first:?} against {search:?}"
+        );
+        assert!(
+            last[0] + last[2] <= search[0] + search[2],
+            "{last:?} past {search:?}"
+        );
     }
 
     #[test]
