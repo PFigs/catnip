@@ -6,7 +6,7 @@ run = "env -u RUSTUP_TOOLCHAIN cargo run --release"
 
 [tasks.test]
 description = "Run the tests"
-run = "env -u RUSTUP_TOOLCHAIN cargo test"
+run = "env -u RUSTUP_TOOLCHAIN cargo test && python3 -m unittest discover -s scripts"
 
 [tasks.web]
 description = "Build the web app with the Rune checkout in RUNE_DIR and serve it on http://localhost:8417"
@@ -28,8 +28,8 @@ fi
 cp assets/logo.svg target/web/logo.svg
 grep -q 'rel="icon"' target/web/index.html ||
     sed -i '/<title>/i <link rel="icon" type="image/svg+xml" href="logo.svg">' target/web/index.html
-echo "Serving http://localhost:8417"
-python3 -m http.server 8417 --bind 127.0.0.1 -d target/web
+# The server adds the token of `gh` to the page's GitHub requests, so the page never holds it.
+python3 scripts/web_serve.py target/web 8417
 '''
 
 [tasks.desktop]
