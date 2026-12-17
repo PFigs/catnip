@@ -800,7 +800,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             |s: &mut App| &mut s.sidebar,
             drawer::view(s, &k, &mut layer),
         )
-        .sidebar_title(drawer::quick_filter(s, &k))
+        .sidebar_title(drawer::title(s, &k))
         .toolbar(toolbar)
         .titlebar_inset(cx.titlebar_inset())
         .sidebar_toggle(SidebarToggle::new().in_header())
@@ -896,14 +896,9 @@ mod tests {
     }
 
     #[test]
-    fn a_press_on_the_quick_filter_in_the_title_bar_picks_it() {
+    fn a_press_on_the_quick_filter_picks_it() {
         let mut rt = runtime((1400.0, 900.0));
         let all = find(&rt, "quick-2").expect("the All button");
-        assert!(
-            all.rect[1] + all.rect[3] <= 48.0,
-            "in the title bar: {:?}",
-            all.rect
-        );
         click(&mut rt, &all);
         assert_eq!(rt.state.quick, crate::model::Quick::All);
     }
@@ -937,18 +932,39 @@ mod tests {
     }
 
     #[test]
-    fn the_quick_filter_lines_up_with_the_pr_search_and_fits_over_it() {
+    fn the_search_sits_in_the_title_bar_over_one_row_of_icons_and_sort() {
         let rt = runtime((1400.0, 900.0));
-        let search = find(&rt, "pr-search").expect("the PR search").rect;
-        let first = find(&rt, "quick-0").expect("the first tab").rect;
-        let last = find(&rt, "quick-3").expect("the last tab").rect;
+        let rect = |key: &str| find(&rt, key).expect(key).rect;
+        let (search, first, sort, graph) = (
+            rect("pr-search"),
+            rect("quick-0"),
+            rect("sort-menu"),
+            rect("graph"),
+        );
+        assert!(
+            search[1] + search[3] <= 48.0,
+            "in the title bar: {search:?}"
+        );
+        assert!(
+            search[1] + search[3] <= first[1],
+            "over the icons: {first:?}"
+        );
         assert!(
             (first[0] - search[0]).abs() <= 1.0,
             "{first:?} against {search:?}"
         );
         assert!(
-            last[0] + last[2] <= search[0] + search[2],
-            "{last:?} past {search:?}"
+            (first[1] - sort[1]).abs() <= 2.0,
+            "one row: {first:?} {sort:?}"
+        );
+        let help = find(&rt, "quick-0")
+            .and_then(|e| e.help)
+            .unwrap_or_default();
+        assert!(help.contains("To review") && help.contains('1'), "{help:?}");
+        let drawer = find(&rt, "sidebar").expect("the drawer").rect;
+        assert!(
+            graph[0] + graph[2] >= drawer[0] + drawer[2] - 12.0,
+            "sort and graph at the right: {graph:?} in {drawer:?}"
         );
     }
 
