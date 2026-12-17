@@ -425,39 +425,6 @@ fn settings(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 b.child(group_row(name, authors, k))
             });
     }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let saved = s.net.token.is_some();
-        let placeholder = if saved {
-            "Token saved; paste to replace"
-        } else {
-            "ghp_…"
-        };
-        let token = TextInput::new(&s.token_edit)
-            .placeholder(placeholder)
-            .secure()
-            .on_edit(|s: &mut App| &mut s.token_edit)
-            .build(k)
-            .grow(1.0);
-        let forget = Button::new("Forget token")
-            .variant(ButtonVariant::Ghost)
-            .disabled(!saved)
-            .on_press(|s: &mut App| s.forget_token())
-            .build(k);
-        body = body
-            .child(label("GitHub token, kept in this browser"))
-            .child(note(
-                "A classic token with `repo` and `read:org` covers every scope.".into(),
-            ))
-            .child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .items_center()
-                    .child(token)
-                    .child(forget),
-            );
-    }
     if cfg!(not(target_arch = "wasm32")) && s.settings_tab == SettingsTab::Launch {
         body = col()
             .gap(10.0)

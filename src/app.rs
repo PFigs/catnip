@@ -320,7 +320,6 @@ pub struct App {
     pub launch_edit: launch::Editor,
     /// The launch menu in the PR header is open.
     pub launch_menu: bool,
-    pub token_edit: TextEdit,
     pub sidebar: PaneState,
     /// The id of the thread `u` or `Shift+U` last went to.
     pub thread_at: Option<String>,
@@ -420,15 +419,11 @@ fn first_scopes(suggestions: &[String]) -> Vec<String> {
 }
 
 pub fn init() -> App {
-    #[cfg(target_arch = "wasm32")]
-    let token = crate::store::token();
-    #[cfg(not(target_arch = "wasm32"))]
-    let token = None;
     #[cfg(not(target_arch = "wasm32"))]
     if crate::scene_run() {
-        return App::new(Store::memory(), token);
+        return App::new(Store::memory());
     }
-    App::new(Store::open(), token)
+    App::new(Store::open())
 }
 
 pub fn setup(s: &mut App, waker: Waker) {
@@ -526,7 +521,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
 }
 
 impl App {
-    pub fn new(store: Store, token: Option<String>) -> App {
+    pub fn new(store: Store) -> App {
         let settings = store.settings().clone();
         let launch_edit = launch::Editor::new(&settings);
         let mut tree_width = PaneState::new(240.0).range(180.0, 480.0);
@@ -534,7 +529,7 @@ impl App {
             tree_width = tree_width.with_width(w);
         }
         App {
-            settings_open: cfg!(target_arch = "wasm32") && token.is_none(),
+            settings_open: false,
             settings_tab: SettingsTab::Prs,
             examples_menu: false,
             keys_open: false,
@@ -542,7 +537,7 @@ impl App {
             hinting: false,
             hint_keys: Vec::new(),
             hint_typed: String::new(),
-            net: Net::new(token),
+            net: Net::default(),
             store,
             picked: settings.authors.iter().cloned().collect(),
             settings,
@@ -616,7 +611,6 @@ impl App {
             scope_error: None,
             launch_edit,
             launch_menu: false,
-            token_edit: TextEdit::new(""),
             sidebar: PaneState::new(340.0).range(240.0, 560.0),
             thread_at: None,
             resolving: BTreeSet::new(),
@@ -2871,26 +2865,9 @@ impl App {
         if !self.launch_edit.save(&mut self.settings) {
             return;
         }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let token = self.token_edit.text.trim().to_owned();
-            if !token.is_empty() {
-                crate::store::save_token(&token);
-                self.net.token = Some(token);
-                self.token_edit = TextEdit::new("");
-                self.me.clear();
-            }
-        }
         self.settings_open = false;
         self.store.save(&self.settings);
         self.refresh();
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub fn forget_token(&mut self) {
-        crate::store::remove_token();
-        self.net.token = None;
-        self.me.clear();
     }
 }
 
@@ -3231,7 +3208,7 @@ mod tests {
 
     /// An app signed in as `me` with one scope and the given PRs listed.
     fn app(prs: Vec<Pr>) -> App {
-        let mut app = App::new(Store::memory(), None);
+        let mut app = App::new(Store::memory());
         app.me = "me".into();
         app.settings.scopes = vec!["org:acme".into()];
         app.prs = prs;
@@ -3967,7 +3944,7 @@ diff --git a/Cargo.lock b/Cargo.lock
         app.save_tree_width();
         let mut store = Store::memory();
         store.save(app.store.settings());
-        let restarted = App::new(store, None);
+        let restarted = App::new(store);
         assert_eq!(
             restarted.tree_width.width(),
             400.0,
@@ -3980,7 +3957,7 @@ diff --git a/Cargo.lock b/Cargo.lock
         .unwrap();
         let mut store = Store::memory();
         store.save(&old);
-        let restarted = App::new(store, None);
+        let restarted = App::new(store);
         assert_eq!(restarted.tree_width.width(), 240.0);
     }
 
@@ -4005,7 +3982,7 @@ diff --git a/Cargo.lock b/Cargo.lock
 
         let mut store = Store::memory();
         store.save(app.store.settings());
-        let mut restarted = App::new(store, None);
+        let mut restarted = App::new(store);
         restarted.prs = app.prs.clone();
         restarted.toggle_author_group("bots");
         assert_eq!(shown_ids(&restarted), ["B", "C"]);
@@ -4237,7 +4214,7 @@ diff --git a/Cargo.lock b/Cargo.lock
 
     #[test]
     fn an_old_viewer_answer_does_not_replace_the_new_login() {
-        let mut app = App::new(Store::memory(), None);
+        let mut app = App::new(Store::memory());
         let viewer = |asked, login: &str| Msg::Viewer {
             asked,
             answer: Ok(Viewer {

@@ -1,4 +1,4 @@
-//! Saved settings: `Prefs` on native, local storage on the web. The web token, and the clock.
+//! Saved settings: `Prefs` on native, local storage on the web. And the clock.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -95,6 +95,10 @@ fn storage() -> Option<web_sys::Storage> {
 #[cfg(target_arch = "wasm32")]
 impl Store {
     pub fn open() -> Self {
+        // The web build keeps no token: drop one a pasted token left in this browser.
+        if let Some(s) = storage() {
+            let _ = s.remove_item(TOKEN);
+        }
         let saved = storage()
             .and_then(|s| s.get_item(SETTINGS).ok()?)
             .and_then(|text| serde_json::from_str(&text).ok())
@@ -105,26 +109,6 @@ impl Store {
     fn write(&mut self, settings: &Settings) -> bool {
         let text = serde_json::to_string(settings).unwrap_or_default();
         storage().is_some_and(|s| s.set_item(SETTINGS, &text).is_ok())
-    }
-}
-
-/// The token pasted in the web build.
-#[cfg(target_arch = "wasm32")]
-pub fn token() -> Option<String> {
-    storage()?.get_item(TOKEN).ok()?.filter(|t| !t.is_empty())
-}
-
-#[cfg(target_arch = "wasm32")]
-pub fn save_token(token: &str) {
-    if let Some(s) = storage() {
-        let _ = s.set_item(TOKEN, token);
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-pub fn remove_token() {
-    if let Some(s) = storage() {
-        let _ = s.remove_item(TOKEN);
     }
 }
 

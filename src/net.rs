@@ -12,8 +12,6 @@ pub type Answer = Result<String, String>;
 pub struct Net<M> {
     pub inbox: Arc<Mutex<Vec<M>>>,
     pub waker: Option<Waker>,
-    /// The token pasted in the web build. Native looks up its own at each request.
-    pub token: Option<String>,
     /// The requests a test build records in place of sending them.
     #[cfg(test)]
     pub sent: Mutex<Vec<Request>>,
@@ -22,19 +20,20 @@ pub struct Net<M> {
     pub launched: Mutex<Vec<Job>>,
 }
 
-impl<M: Send + 'static> Net<M> {
-    pub fn new(token: Option<String>) -> Self {
+impl<M> Default for Net<M> {
+    fn default() -> Self {
         Net {
             inbox: Arc::default(),
             waker: None,
-            token,
             #[cfg(test)]
             sent: Mutex::default(),
             #[cfg(test)]
             launched: Mutex::default(),
         }
     }
+}
 
+impl<M: Send + 'static> Net<M> {
     #[cfg(test)]
     pub fn send(&self, req: Request, _done: impl FnOnce(Answer) -> M + Send + 'static) {
         self.sent.lock().unwrap().push(req);
@@ -50,7 +49,7 @@ impl<M: Send + 'static> Net<M> {
                 wake();
             }
         };
-        transport::send(self.token.clone(), req, deliver);
+        transport::send(req, deliver);
     }
 
     #[cfg(test)]
@@ -229,7 +228,7 @@ mod transport {
         }
     }
 
-    pub fn send(_: Option<String>, req: Request, deliver: impl FnOnce(Answer) + Send + 'static) {
+    pub fn send(req: Request, deliver: impl FnOnce(Answer) + Send + 'static) {
         let job = Arc::new(Mutex::new(Some((req, deliver))));
         let worker = job.clone();
         let started = rune::task::spawn("github request", move || {
@@ -256,24 +255,23 @@ mod transport {
     use super::{Answer, status_error};
     use crate::github::Request;
 
-    const SIGN_IN: &str = "Paste a token in Settings.";
+    const SIGN_IN: &str = "Run `gh auth login`, then `mise run web` again.";
 
     fn text(e: JsValue) -> String {
         e.as_string().unwrap_or_else(|| format!("{e:?}"))
     }
 
-    async fn fetch(token: Option<String>, req: Request) -> Answer {
-        let token = token.ok_or(format!("No GitHub token. {SIGN_IN}"))?;
+    /// Sends `req` through the server of `mise run web`, which adds the token of `gh`.
+    async fn fetch(req: Request) -> Answer {
+        let url = req.url.replacen("https://api.github.com/", "/github/", 1);
         let init = RequestInit::new();
         init.set_method(if req.body.is_some() { "POST" } else { "GET" });
         if let Some(body) = &req.body {
             init.set_body(&JsValue::from_str(body));
         }
-        let request = web_sys::Request::new_with_str_and_init(&req.url, &init).map_err(text)?;
+        let request = web_sys::Request::new_with_str_and_init(&url, &init).map_err(text)?;
         let headers = request.headers();
-        headers
-            .set("Authorization", &format!("Bearer {token}"))
-            .map_err(text)?;
+        headers.set("X-Catnip", "1").map_err(text)?;
         headers.set("Accept", req.accept).map_err(text)?;
         if req.body.is_some() {
             headers
@@ -297,7 +295,7 @@ mod transport {
         }
     }
 
-    pub fn send(token: Option<String>, req: Request, deliver: impl FnOnce(Answer) + 'static) {
-        wasm_bindgen_futures::spawn_local(async move { deliver(fetch(token, req).await) });
+    pub fn send(req: Request, deliver: impl FnOnce(Answer) + 'static) {
+        wasm_bindgen_futures::spawn_local(async move { deliver(fetch(req).await) });
     }
 }

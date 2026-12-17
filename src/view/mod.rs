@@ -819,7 +819,7 @@ mod tests {
     use crate::store::Store;
 
     fn runtime(size: (f32, f32)) -> Runtime<App> {
-        let mut app = App::new(Store::memory(), None);
+        let mut app = App::new(Store::memory());
         sample(&mut app);
         let mut rt = Runtime::new(app, view, size, Env::new(false, 2.0));
         rt.on_key = Some(crate::app::on_key);
@@ -1033,7 +1033,7 @@ mod tests {
     #[test]
     fn the_drawer_stacks_cards_until_the_first_pr_arrives() {
         let mut rt = Runtime::new(
-            App::new(Store::memory(), None),
+            App::new(Store::memory()),
             view,
             (1400.0, 800.0),
             Env::new(false, 2.0),
@@ -1166,7 +1166,7 @@ mod tests {
 
         // The back keys on the state: the sample diff is too short to scroll its last files to
         // the top. The first file is open, the others are folded.
-        let mut app = App::new(Store::memory(), None);
+        let mut app = App::new(Store::memory());
         sample(&mut app);
         let mut tx = Tx::default();
         let mut key_at = |app: &mut App, file: usize, key: &str| {
@@ -1548,7 +1548,7 @@ mod tests {
 
     #[test]
     fn a_click_on_the_winking_head_starts_the_game_while_the_list_loads() {
-        let app = App::new(Store::memory(), None);
+        let app = App::new(Store::memory());
         let mut rt = Runtime::new(app, view, (1400.0, 900.0), Env::new(false, 2.0));
         rt.frame(0.0);
         settle(&mut rt);
