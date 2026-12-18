@@ -175,7 +175,7 @@ fn header(pr: &Pr, base: Option<&Pr>, detail: Option<&Detail>, launch: Option<El
             .help(format!("Filter the PRs by the label {}", label.name))
             .on_press(move |s: &mut App| s.toggle_label(&name))
             .build(k)
-            .key(format!("label-{}", label.name));
+            .key(format!("pr-label-{}", label.name));
         let gone = label.name.clone();
         let remove = IconButton::new(&glyphs::CLOSE)
             .variant(IconButtonVariant::GhostMuted)

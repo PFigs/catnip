@@ -261,6 +261,25 @@ pub fn author_chips(prs: &[Pr], picked: &BTreeSet<String>) -> Vec<String> {
         .collect()
 }
 
+/// The label buttons: every label of `prs`, the one on the newest commit first, then the
+/// picked labels that no listed PR carries.
+pub fn label_chips(prs: &[Pr], picked: &BTreeSet<String>) -> Vec<String> {
+    let mut newest: Vec<&Pr> = prs.iter().collect();
+    newest.sort_by(|a, b| b.last_commit.cmp(&a.last_commit));
+    let mut names: Vec<String> = Vec::new();
+    for label in newest.iter().flat_map(|pr| &pr.labels) {
+        if !names.contains(&label.name) {
+            names.push(label.name.clone());
+        }
+    }
+    let without_prs: Vec<String> = (picked.iter())
+        .filter(|l| !names.contains(l))
+        .cloned()
+        .collect();
+    names.extend(without_prs);
+    names
+}
+
 /// The distinct values of `key` over `prs`, the one with the newest commit first.
 fn newest_first<'a>(prs: &'a [Pr], key: impl Fn(&'a Pr) -> &'a str) -> Vec<&'a str> {
     let mut newest: HashMap<&str, &str> = HashMap::new();
