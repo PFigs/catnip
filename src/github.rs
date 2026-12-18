@@ -148,7 +148,7 @@ pub fn prs(scopes: &[String], me: &str, after: Option<&str>) -> Request {
             nodes { ... on PullRequest {
               id number title url isDraft additions deletions headRefOid updatedAt createdAt
               headRefName baseRefName isCrossRepository body
-              repository { nameWithOwner } author { login } labels(first: 20) { nodes { name color } }
+              repository { nameWithOwner } author { login } labels(first: 20) { nodes { id name color } }
               commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
               reviews(last: 10, author: $me, states: [APPROVED, COMMENTED, CHANGES_REQUESTED]) {
                 nodes { state commit { oid } } } } } } }",
@@ -254,6 +254,7 @@ pub fn parse_prs(text: &str, page: usize) -> Result<(Vec<Pr>, Next), String> {
             ),
             labels: nodes(n, "/labels/nodes")
                 .map(|l| Label {
+                    id: str_at(l, "/id"),
                     name: str_at(l, "/name"),
                     color: str_at(l, "/color"),
                 })
@@ -777,6 +778,15 @@ pub fn delete(kind: EntryKind, id: &str) -> Option<Request> {
     ))
 }
 
+/// Takes the label `label_id` off the PR `pr_id`.
+pub fn remove_label(pr_id: &str, label_id: &str) -> Request {
+    graphql(
+        "mutation($input: RemoveLabelsFromLabelableInput!) {
+          removeLabelsFromLabelable(input: $input) { clientMutationId } }",
+        json!({ "input": { "labelableId": pr_id, "labelIds": [label_id] } }),
+    )
+}
+
 pub fn close(pr_id: &str) -> Request {
     graphql(
         "mutation($input: ClosePullRequestInput!) {
@@ -1003,7 +1013,7 @@ mod tests {
                     { "id": "PR_1", "number": 7, "title": "Fix", "url": "u", "isDraft": false,
                       "additions": 3, "deletions": 1, "headRefOid": "h1",
                       "body": "Depends on #3",
-                      "labels": { "nodes": [{ "name": "bug", "color": "d73a4a" }] },
+                      "labels": { "nodes": [{ "id": "LA_1", "name": "bug", "color": "d73a4a" }] },
                       "repository": { "nameWithOwner": "acme/api" }, "author": null,
                       "commits": { "nodes": [{ "commit": { "committedDate": "2026-01-02T00:00:00Z" } }] },
                       "reviews": { "nodes": [
@@ -1025,9 +1035,17 @@ mod tests {
         assert_eq!(
             prs[0].labels,
             [Label {
+                id: "LA_1".into(),
                 name: "bug".into(),
                 color: "d73a4a".into()
             }]
+        );
+        let body = remove_label("PR_1", "LA_1").body.unwrap();
+        assert!(
+            body.contains("removeLabelsFromLabelable(")
+                && body.contains("\"labelableId\":\"PR_1\"")
+                && body.contains("\"labelIds\":[\"LA_1\"]"),
+            "{body}"
         );
         assert_eq!(
             prs[0].my_reviews,

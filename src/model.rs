@@ -54,6 +54,7 @@ pub struct Pr {
 /// A label of a PR, with its colour as six hex digits.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Label {
+    pub id: String,
     pub name: String,
     pub color: String,
 }
@@ -683,6 +684,7 @@ mod tests {
     #[test]
     fn a_label_filter_keeps_the_prs_with_any_picked_label() {
         let label = |name: &str| Label {
+            id: String::new(),
             name: name.into(),
             color: "d73a4a".into(),
         };
