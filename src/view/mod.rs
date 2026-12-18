@@ -7,6 +7,8 @@ mod drawer;
 mod graph;
 mod sample;
 
+use std::collections::BTreeSet;
+
 use rune::{Color, Cx, El, Family, Icon, el, icon, row, text};
 use rune_kit::shell::{SidebarToggle, SplitView, Toolbar};
 use rune_kit::syntax::{Syntax, SyntaxTheme};
@@ -43,6 +45,12 @@ static MERGE: Icon = Icon {
     name: "pr-merge",
     view: 16.0,
     body: r#"<circle cx="4.5" cy="3.5" r="1.75" stroke="currentColor" stroke-width="1.4" fill="none"/><circle cx="4.5" cy="12.5" r="1.75" stroke="currentColor" stroke-width="1.4" fill="none"/><circle cx="11.5" cy="9" r="1.75" stroke="currentColor" stroke-width="1.4" fill="none"/><path d="M4.5 5.25V10.75M4.5 5.25C4.5 7.5 6.5 9 9.75 9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none"/>"#,
+};
+/// A price tag: a label.
+static TAG: Icon = Icon {
+    name: "pr-tag",
+    view: 16.0,
+    body: r#"<path d="M2.5 2.5H8L13.5 8L8 13.5L2.5 8Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" fill="none"/><circle cx="5.5" cy="5.5" r="1" fill="currentColor"/>"#,
 };
 static GEAR: Icon = Icon {
     name: "pr-gear",
@@ -344,7 +352,13 @@ fn filters(s: &App, k: &Kit, room: f32, layer: &mut Vec<El>) -> El {
     // Refresh comes first and always shows.
     let room = room - (FILTER_ICON + GAP);
     let icons = 2.0 * (FILTER_ICON + GAP);
-    let mut pinned: f32 = groups.keys().map(|g| width(g)).sum::<f32>();
+    // The label menu and the chips of the picked labels always show.
+    let room = room - (FILTER_ICON + GAP);
+    let mut pinned: f32 = groups.keys().map(|g| width(g)).sum::<f32>()
+        + s.picked_labels
+            .iter()
+            .map(|l| width(l) + ICON_ROOM)
+            .sum::<f32>();
     // Too tight for the icons and "+N": save and clear move into the "+N" menu.
     let icons_fit = room - pinned - icons - MORE_WIDTH >= 0.0;
     if icons_fit {
@@ -386,6 +400,18 @@ fn filters(s: &App, k: &Kit, room: f32, layer: &mut Vec<El>) -> El {
     let mut bar = row().gap(GAP).items_center().child(refresh_button(s, k));
     if icons_fit {
         bar = bar.child(save).child(clear);
+    }
+    bar = bar.child(label_menu(s, k, layer));
+    for label in &s.picked_labels {
+        let name = label.clone();
+        let chip = Button::new(label.clone())
+            .variant(ButtonVariant::Contrast)
+            .icon(&glyphs::CLOSE)
+            .help(format!("Stop the filter on the label {label}"))
+            .on_press(move |s: &mut App| s.toggle_label(&name))
+            .build(k)
+            .key(format!("label-chip-{label}"));
+        bar = bar.child(chip);
     }
     for (name, group) in groups {
         let x = name.clone();
@@ -449,6 +475,45 @@ fn filters(s: &App, k: &Kit, room: f32, layer: &mut Vec<El>) -> El {
         );
     }
     bar.key("filters")
+}
+
+/// The tag button and its menu: every label of the listed PRs, checked when it picks them.
+fn label_menu(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
+    let trigger = IconButton::new(&TAG)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Large)
+        .label("Labels")
+        .help("Filter the PRs by label")
+        .expanded(s.labels_menu)
+        .on_press(|s: &mut App| s.labels_menu = !s.labels_menu)
+        .build(k)
+        .key("labels-menu");
+    let mut menu = Menu::new("labels")
+        .trigger(trigger)
+        .open(s.labels_menu)
+        .min_width(REVIEW_MENU_WIDTH);
+    let names: BTreeSet<&str> = (s.prs.iter())
+        .flat_map(|p| p.labels.iter().map(|l| l.name.as_str()))
+        .collect();
+    if names.is_empty() {
+        menu = menu.item(MenuItem::new("No labels on these PRs").disabled(true));
+    }
+    for name in names {
+        let label = name.to_owned();
+        menu = menu.item(
+            MenuItem::new(name)
+                .checked(s.picked_labels.contains(name))
+                .on_select(move |s: &mut App| s.toggle_label(&label)),
+        );
+    }
+    menu.separator()
+        .item(
+            MenuItem::new("Clear labels")
+                .disabled(s.picked_labels.is_empty())
+                .on_select(|s: &mut App| s.clear_labels()),
+        )
+        .on_close(|s: &mut App| s.labels_menu = false)
+        .build(k, layer)
 }
 
 /// The CI button and its menu: the mark of the open PR, with the label "CI" when `labeled`.
@@ -782,7 +847,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         + if full { extra } else { 0.0 };
     // The form changes only past a margin, so a small error in `extra` cannot flip it each frame.
     let margin = if full { -SWITCH_MARGIN } else { SWITCH_MARGIN };
-    let tight = room - extra < 3.0 * (FILTER_ICON + GAP) + MORE_WIDTH + margin;
+    let tight = room - extra < 4.0 * (FILTER_ICON + GAP) + MORE_WIDTH + margin;
     let room = room - if tight { 0.0 } else { extra };
     let toolbar = Toolbar::new()
         .leading(filters(s, &k, room, &mut layer))
@@ -1005,6 +1070,22 @@ mod tests {
             "a long file name keeps its line: {texts:?}"
         );
         assert!(!texts.iter().any(|t| t.contains("Why 3?")), "{texts:?}");
+    }
+
+    #[test]
+    fn a_label_in_the_pr_header_filters_the_list_and_its_toolbar_chip_ends_the_filter() {
+        let mut rt = runtime((1400.0, 900.0));
+        let all = rt.state.shown.len();
+        let chip = find(&rt, "label-performance").expect("the label in the header");
+        click(&mut rt, &chip);
+        settle(&mut rt);
+        assert_eq!(rt.state.shown.len(), 1, "only the PR with the label");
+        let filter = find(&rt, "label-chip-performance").expect("the chip in the toolbar");
+        assert!(filter.rect[1] + filter.rect[3] <= 48.0, "{:?}", filter.rect);
+        click(&mut rt, &filter);
+        settle(&mut rt);
+        assert_eq!(rt.state.shown.len(), all);
+        assert!(find(&rt, "label-chip-performance").is_none());
     }
 
     #[test]

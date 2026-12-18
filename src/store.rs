@@ -13,6 +13,8 @@ pub struct Settings {
     /// Search scopes that pick the PRs: `org:acme`, `user:ann` or `repo:acme/api`.
     pub scopes: Vec<String>,
     pub authors: Vec<String>,
+    /// The labels that pick the PRs of the list: a PR with any of them shows.
+    pub labels: Vec<String>,
     /// Saved groups of authors by name, such as `bots`. A group picks its authors.
     pub author_groups: BTreeMap<String, BTreeSet<String>>,
     /// The user closed the file tree.

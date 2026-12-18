@@ -221,6 +221,9 @@ pub struct App {
     pub authors: Vec<String>,
     pub quick: Quick,
     pub picked: BTreeSet<String>,
+    /// The labels that pick the PRs of the list.
+    pub picked_labels: BTreeSet<String>,
+    pub labels_menu: bool,
     /// The drawer's search field; its text is not saved.
     pub pr_search: TextEdit,
     generation: u64,
@@ -552,6 +555,8 @@ impl App {
             net: Net::default(),
             store,
             picked: settings.authors.iter().cloned().collect(),
+            picked_labels: settings.labels.iter().cloned().collect(),
+            labels_menu: false,
             settings,
             me: String::new(),
             suggestions: Vec::new(),
@@ -1983,6 +1988,7 @@ impl App {
             &self.me,
             self.quick,
             &self.picked,
+            &self.picked_labels,
             &self.pr_search.text,
             self.settings.sort,
         );
@@ -2100,6 +2106,26 @@ impl App {
     pub fn close_group_dialog(&mut self) {
         self.naming_group = false;
         self.group_edit = TextEdit::new("");
+    }
+
+    /// Adds `label` to the label filter, or takes it out.
+    pub fn toggle_label(&mut self, label: &str) {
+        if !self.picked_labels.remove(label) {
+            self.picked_labels.insert(label.to_owned());
+        }
+        self.save_labels();
+    }
+
+    pub fn clear_labels(&mut self) {
+        self.picked_labels.clear();
+        self.labels_menu = false;
+        self.save_labels();
+    }
+
+    fn save_labels(&mut self) {
+        self.settings.labels = self.picked_labels.iter().cloned().collect();
+        self.store.save(&self.settings);
+        self.refilter();
     }
 
     fn save_picked(&mut self) {
@@ -3160,6 +3186,7 @@ pub fn pr_search_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             &s.me,
             s.quick,
             &s.picked,
+            &s.picked_labels,
             &s.pr_search.text,
             s.settings.sort,
         );
@@ -3249,6 +3276,7 @@ mod tests {
             base_branch: String::new(),
             fork: false,
             mentions: Vec::new(),
+            labels: Vec::new(),
         }
     }
 

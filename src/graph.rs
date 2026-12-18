@@ -170,6 +170,7 @@ mod tests {
             base_branch: "main".into(),
             fork: false,
             mentions: Vec::new(),
+            labels: Vec::new(),
         }
     }
 
@@ -204,6 +205,7 @@ mod tests {
         let web = pr("web", "acme/web", 3);
         let api = Pr {
             mentions: vec![("acme/web".into(), 3)],
+            labels: Vec::new(),
             ..pr("api", "acme/api", 1)
         };
         assert_eq!(edges(&[web, api]), [(0, 1, Link::Mention)]);
@@ -226,6 +228,7 @@ mod tests {
     fn a_mention_of_an_unloaded_pr_or_itself_is_no_edge() {
         let api = Pr {
             mentions: vec![("acme/web".into(), 99), ("acme/api".into(), 1)],
+            labels: Vec::new(),
             ..pr("api", "acme/api", 1)
         };
         // acme/api#99 is loaded, but the mention names acme/web#99.

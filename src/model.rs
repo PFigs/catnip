@@ -48,6 +48,14 @@ pub struct Pr {
     pub fork: bool,
     /// The PRs its body says it waits on, as `(owner/repo, number)`.
     pub mentions: Vec<(String, u64)>,
+    pub labels: Vec<Label>,
+}
+
+/// A label of a PR, with its colour as six hex digits.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Label {
+    pub name: String,
+    pub color: String,
 }
 
 /// The CI state of a commit, the same for the drawer row and the PR pane.
@@ -372,11 +380,14 @@ pub fn visible(
     me: &str,
     quick: Quick,
     authors: &BTreeSet<String>,
+    labels: &BTreeSet<String>,
     search: &str,
     sort: Sort,
 ) -> Vec<usize> {
+    let has_label = |pr: &Pr| pr.labels.iter().any(|l| labels.contains(&l.name));
     let mut keep: Vec<usize> = (0..prs.len())
         .filter(|&i| authors.is_empty() || authors.contains(&prs[i].author))
+        .filter(|&i| labels.is_empty() || has_label(&prs[i]))
         .filter(|&i| quick.keeps(mark(&prs[i], me)))
         .filter(|&i| found(&prs[i], search))
         .collect();
@@ -670,6 +681,30 @@ mod tests {
     }
 
     #[test]
+    fn a_label_filter_keeps_the_prs_with_any_picked_label() {
+        let label = |name: &str| Label {
+            name: name.into(),
+            color: "d73a4a".into(),
+        };
+        let mut bug = pr("bug", "ann", "2026-01-03T00:00:00Z", &[]);
+        bug.labels = vec![label("bug")];
+        let mut urgent = pr("urgent", "ann", "2026-01-02T00:00:00Z", &[]);
+        urgent.labels = vec![label("api"), label("urgent")];
+        let plain = pr("plain", "ann", "2026-01-01T00:00:00Z", &[]);
+        let prs = [bug, urgent, plain];
+        let none = BTreeSet::new();
+        let picked = BTreeSet::from(["bug".to_owned(), "urgent".to_owned()]);
+        let shown = |labels| -> Vec<&str> {
+            visible(&prs, "me", Quick::All, &none, labels, "", Sort::LastCommit)
+                .into_iter()
+                .map(|i| prs[i].id.as_str())
+                .collect()
+        };
+        assert_eq!(shown(&picked), ["bug", "urgent"]);
+        assert_eq!(shown(&none), ["bug", "urgent", "plain"]);
+    }
+
+    #[test]
     fn whole_fills_the_unchanged_lines_around_the_hunks() {
         let file = &parse(ONE_CHANGE)[0];
         let full = whole(file, &head_text()).unwrap();
@@ -720,6 +755,7 @@ mod tests {
             base_branch: String::new(),
             fork: false,
             mentions: Vec::new(),
+            labels: Vec::new(),
         }
     }
 
@@ -778,7 +814,15 @@ mod tests {
             ),
         ];
         let rows = |sort| {
-            let shown = visible(&prs, "me", Quick::All, &BTreeSet::new(), "", sort);
+            let shown = visible(
+                &prs,
+                "me",
+                Quick::All,
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+                "",
+                sort,
+            );
             drawer_rows(&prs, &shown, &BTreeSet::new(), false, sort, "me")
                 .into_iter()
                 .map(|r| match r {
@@ -863,6 +907,7 @@ mod tests {
                 "me",
                 Quick::ToReview,
                 &none,
+                &BTreeSet::new(),
                 "",
                 Sort::LastCommit
             )),
@@ -874,13 +919,22 @@ mod tests {
                 "me",
                 Quick::ActedOn,
                 &none,
+                &BTreeSet::new(),
                 "",
                 Sort::LastCommit
             )),
             ["acted"]
         );
         assert_eq!(
-            ids(visible(&prs, "me", Quick::All, &none, "", Sort::LastCommit)),
+            ids(visible(
+                &prs,
+                "me",
+                Quick::All,
+                &none,
+                &none,
+                "",
+                Sort::LastCommit
+            )),
             ["mine", "todo", "acted", "pushed"]
         );
         let ann = BTreeSet::from(["ann".to_owned()]);
@@ -890,6 +944,7 @@ mod tests {
                 "me",
                 Quick::ToReview,
                 &ann,
+                &BTreeSet::new(),
                 "",
                 Sort::LastCommit
             )),
@@ -920,6 +975,7 @@ mod tests {
                 "me",
                 Quick::ToReview,
                 authors,
+                &none,
                 query,
                 Sort::LastCommit,
             )
