@@ -325,6 +325,10 @@ pub struct App {
     pub thread_at: Option<String>,
     /// The threads with a resolve or an unresolve on the way.
     pub resolving: BTreeSet<String>,
+    /// The dialog that asks before Resolve all is open.
+    pub resolving_all: bool,
+    /// The Resolve all on the way.
+    pub resolve_batch: Option<Batch>,
     /// The resolved threads the reviewer opened.
     pub opened_threads: BTreeSet<String>,
     /// The comment box at the foot of the conversation.
@@ -416,6 +420,14 @@ fn first_scopes(suggestions: &[String]) -> Vec<String> {
         .take(10)
         .cloned()
         .collect()
+}
+
+/// A Resolve all on the way: the threads still waiting for an answer, and the failures.
+pub struct Batch {
+    left: BTreeSet<String>,
+    total: usize,
+    failed: usize,
+    error: String,
 }
 
 pub fn init() -> App {
@@ -547,6 +559,8 @@ impl App {
             incoming: Vec::new(),
             my_threads: Vec::new(),
             threads_loading: false,
+            resolving_all: false,
+            resolve_batch: None,
             picked_thread: None,
             pending_thread: None,
             shown: Vec::new(),
@@ -1369,6 +1383,47 @@ impl App {
         self.step(1).filter(|next| next != id)
     }
 
+    /// The Resolve all button: the dialog asks first.
+    pub fn ask_resolve_all(&mut self) {
+        if self.resolve_batch.is_none() && !self.my_threads.is_empty() {
+            self.resolving_all = true;
+        }
+    }
+
+    pub fn cancel_resolve_all(&mut self) {
+        self.resolving_all = false;
+    }
+
+    /// Resolves every thread of the Threads tab, one request each.
+    pub fn confirm_resolve_all(&mut self) {
+        if !std::mem::take(&mut self.resolving_all) || self.resolve_batch.is_some() {
+            return;
+        }
+        let mut left = BTreeSet::new();
+        for t in &self.my_threads {
+            if !self.resolving.insert(t.id.clone()) {
+                continue;
+            }
+            left.insert(t.id.clone());
+            let id = t.pr_id.clone();
+            let thread = t.id.clone();
+            self.net
+                .send(github::resolve(&thread, true), move |a| Msg::Resolved {
+                    id,
+                    thread,
+                    resolve: true,
+                    answer: a.and_then(|t| github::parse_resolve(&t, true)),
+                });
+        }
+        let total = left.len();
+        self.resolve_batch = (total > 0).then(|| Batch {
+            left,
+            total,
+            failed: 0,
+            error: String::new(),
+        });
+    }
+
     /// Sends a resolve of `thread` on the open PR, or an unresolve, unless one is on the way.
     pub fn resolve(&mut self, thread: &str, resolve: bool) {
         let Some(id) = self.selected.clone() else {
@@ -1397,6 +1452,29 @@ impl App {
         answer: Result<ThreadState, String>,
     ) {
         self.resolving.remove(thread);
+        if let Some(batch) = &mut self.resolve_batch
+            && batch.left.remove(thread)
+        {
+            if let Err(e) = &answer {
+                batch.failed += 1;
+                batch.error = e.clone();
+            }
+            if batch.left.is_empty() {
+                let b = self.resolve_batch.take().unwrap();
+                match b.failed {
+                    0 => self.notify(format!("Resolved {} threads", b.total), false),
+                    n => self.notify(
+                        format!(
+                            "Resolved {} of {} threads. {n} failed: {}",
+                            b.total - n,
+                            b.total,
+                            b.error
+                        ),
+                        true,
+                    ),
+                }
+            }
+        }
         if answer.as_ref().is_ok_and(|s| s.resolved) {
             self.my_threads.retain(|t| t.id != thread);
             self.refilter();
@@ -4397,6 +4475,37 @@ diff --git a/Cargo.lock b/Cargo.lock
         app.apply(resolved("T1", Ok(DONE)));
         assert_eq!(app.rows, [Row::Thread(0)]);
         assert_eq!(app.my_threads[0].id, "T2");
+    }
+
+    #[test]
+    fn resolve_all_asks_then_resolves_every_listed_thread_and_counts_the_failures() {
+        let mut app = app(vec![pr("A", "a1"), pr("B", "b1")]);
+        on_my_threads(&mut app);
+        app.ask_resolve_all();
+        assert!(sent(&app).is_empty(), "the button only asks");
+        app.confirm_resolve_all();
+        app.confirm_resolve_all();
+        let reqs = sent(&app);
+        let bodies = bodies(&reqs);
+        assert_eq!(bodies.len(), 2, "one resolve per thread, once");
+        assert!(bodies.iter().all(|b| b.contains("resolveReviewThread(")));
+        assert!(!app.resolving_all, "the dialog closes");
+        let answer = |pr: &str, thread: &str, answer| Msg::Resolved {
+            id: pr.into(),
+            thread: thread.into(),
+            resolve: true,
+            answer,
+        };
+        app.apply(answer("A", "T1", Ok(DONE)));
+        assert!(app.toast.is_none(), "no word until every answer is in");
+        app.apply(answer("B", "T2", Err("Rate limited".into())));
+        assert_eq!(app.my_threads.len(), 1, "the failed thread stays");
+        let toast = app.toast.as_ref().unwrap();
+        assert!(
+            toast.failed && toast.text.contains("1 of 2"),
+            "{}",
+            toast.text
+        );
     }
 
     const DONE: github::ThreadState = github::ThreadState {

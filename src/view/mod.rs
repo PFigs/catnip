@@ -969,6 +969,44 @@ mod tests {
     }
 
     #[test]
+    fn a_threads_row_names_its_pr_and_the_line_of_the_thread() {
+        let mut rt = runtime((1400.0, 900.0));
+        rt.state.my_threads = vec![crate::model::MyThread {
+            id: "T1".into(),
+            pr_id: "PR".into(),
+            repo: "acme/api".into(),
+            number: 7,
+            title: "Retry with jitter".into(),
+            path: "fixtures/test_event_9e23061a_ca55_48aa_b751_53f.json".into(),
+            line: Some(42),
+            last: crate::model::Entry {
+                author: "bob".into(),
+                body: "Why 3?".into(),
+                ..Default::default()
+            },
+        }];
+        rt.state.set_quick(crate::model::Quick::MyThreads);
+        rt.state.threads_loading = false;
+        rt.state.refilter();
+        rt.invalidate();
+        settle(&mut rt);
+        let texts: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| e.path.split('/').any(|p| p == "thread-T1"))
+            .filter_map(|e| e.text)
+            .collect();
+        assert!(texts.iter().any(|t| t == "Retry with jitter"), "{texts:?}");
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.starts_with("test_") && t.contains(".json:42 · api#7")),
+            "a long file name keeps its line: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t.contains("Why 3?")), "{texts:?}");
+    }
+
+    #[test]
     fn the_quick_filter_hides_with_the_pr_list() {
         let mut rt = runtime((1400.0, 900.0));
         assert!(find(&rt, "quick-filter").is_some());
