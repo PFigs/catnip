@@ -84,7 +84,10 @@ fn thread_row(s: &App, i: usize, now: i64, k: &Kit) -> El {
             s.open_my_thread(i);
             tx.blur();
         });
-    if t.last.author != s.me {
+    if t.resolved {
+        let tick = icon(&glyphs::CHECK, 14.0).color(k.c.success.icon);
+        r = r.status(RowStatus::Other(tick.help("Resolved")));
+    } else if t.last.author != s.me {
         let bubble = icon(&BUBBLE, 14.0).color(k.c.bg_accent);
         r = r.status(RowStatus::Other(bubble.help("Someone answered after you")));
     }
@@ -283,7 +286,10 @@ fn footer(s: &App, k: &Kit) -> El {
         (Some(e), _, _) => e.clone(),
         (None, _, true) if s.quick == Quick::MyThreads => match s.threads_loading {
             true => "Loading your open threads…".into(),
-            false => format!("{} open threads you wrote in", s.my_threads.len()),
+            false => {
+                let open = s.my_threads.iter().filter(|t| !t.resolved).count();
+                format!("{open} open threads you wrote in")
+            }
         },
         (None, true, _) => format!("Loading… {}", s.prs.len()),
         (None, false, false) => "Add a scope in Settings".into(),
@@ -298,7 +304,8 @@ fn footer(s: &App, k: &Kit) -> El {
         .on_press(|s: &mut App| s.open_settings())
         .build(k)
         .key("open-settings");
-    let resolve_all = (s.quick == Quick::MyThreads && !s.my_threads.is_empty()).then(|| {
+    let any_open = s.my_threads.iter().any(|t| !t.resolved);
+    let resolve_all = (s.quick == Quick::MyThreads && any_open).then(|| {
         let busy = s.resolve_batch.is_some();
         Button::new(if busy { "Resolving…" } else { "Resolve all" })
             .variant(ButtonVariant::Outline)

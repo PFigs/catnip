@@ -984,6 +984,7 @@ mod tests {
                 body: "Why 3?".into(),
                 ..Default::default()
             },
+            resolved: false,
         }];
         rt.state.set_quick(crate::model::Quick::MyThreads);
         rt.state.threads_loading = false;

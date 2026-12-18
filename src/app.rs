@@ -1385,7 +1385,7 @@ impl App {
 
     /// The Resolve all button: the dialog asks first.
     pub fn ask_resolve_all(&mut self) {
-        if self.resolve_batch.is_none() && !self.my_threads.is_empty() {
+        if self.resolve_batch.is_none() && self.my_threads.iter().any(|t| !t.resolved) {
             self.resolving_all = true;
         }
     }
@@ -1400,7 +1400,7 @@ impl App {
             return;
         }
         let mut left = BTreeSet::new();
-        for t in &self.my_threads {
+        for t in self.my_threads.iter().filter(|t| !t.resolved) {
             if !self.resolving.insert(t.id.clone()) {
                 continue;
             }
@@ -1475,9 +1475,10 @@ impl App {
                 }
             }
         }
-        if answer.as_ref().is_ok_and(|s| s.resolved) {
-            self.my_threads.retain(|t| t.id != thread);
-            self.refilter();
+        if let Ok(state) = &answer {
+            for t in self.my_threads.iter_mut().filter(|t| t.id == thread) {
+                t.resolved = state.resolved;
+            }
         }
         if self.selected.as_deref() != Some(id) {
             self.cache.retain(|c| c.id != id);
@@ -4424,6 +4425,7 @@ diff --git a/Cargo.lock b/Cargo.lock
             path: "src/lib.rs".into(),
             line: Some(2),
             last: Entry::default(),
+            resolved: false,
         }
     }
 
@@ -4469,12 +4471,23 @@ diff --git a/Cargo.lock b/Cargo.lock
     }
 
     #[test]
-    fn a_resolved_thread_leaves_my_threads() {
+    fn a_resolved_thread_stays_listed_as_resolved_and_an_unresolve_reopens_it() {
         let mut app = app(vec![pr("A", "a1"), pr("B", "b1")]);
         on_my_threads(&mut app);
         app.apply(resolved("T1", Ok(DONE)));
-        assert_eq!(app.rows, [Row::Thread(0)]);
-        assert_eq!(app.my_threads[0].id, "T2");
+        assert_eq!(app.rows, [Row::Thread(0), Row::Thread(1)], "no row goes");
+        assert!(app.my_threads[0].resolved && !app.my_threads[1].resolved);
+        app.apply(Msg::Resolved {
+            id: "A".into(),
+            thread: "T1".into(),
+            resolve: false,
+            answer: Ok(github::ThreadState {
+                resolved: false,
+                can_resolve: true,
+                can_unresolve: false,
+            }),
+        });
+        assert!(!app.my_threads[0].resolved);
     }
 
     #[test]
@@ -4499,13 +4512,21 @@ diff --git a/Cargo.lock b/Cargo.lock
         app.apply(answer("A", "T1", Ok(DONE)));
         assert!(app.toast.is_none(), "no word until every answer is in");
         app.apply(answer("B", "T2", Err("Rate limited".into())));
-        assert_eq!(app.my_threads.len(), 1, "the failed thread stays");
+        let open: Vec<&str> = (app.my_threads.iter())
+            .filter(|t| !t.resolved)
+            .map(|t| t.id.as_str())
+            .collect();
+        assert_eq!(open, ["T2"], "the failed thread stays open");
         let toast = app.toast.as_ref().unwrap();
         assert!(
             toast.failed && toast.text.contains("1 of 2"),
             "{}",
             toast.text
         );
+
+        app.ask_resolve_all();
+        app.confirm_resolve_all();
+        assert_eq!(sent(&app).len(), 1, "a resolved thread is not sent again");
     }
 
     const DONE: github::ThreadState = github::ThreadState {

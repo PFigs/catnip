@@ -192,6 +192,7 @@ pub fn parse_my_threads(text: &str, me: &str) -> Result<Vec<MyThread>, String> {
                 path: str_at(t, "/path"),
                 line: t["line"].as_u64().map(|l| l as u32),
                 last: last.clone(),
+                resolved: false,
             });
         }
     }

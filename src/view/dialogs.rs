@@ -151,10 +151,12 @@ fn close_pr(s: &App, delete_branch: bool, k: &Kit, layer: &mut Vec<El>) {
 }
 
 fn resolve_all(s: &App, k: &Kit, layer: &mut Vec<El>) {
-    let prs: BTreeSet<&str> = s.my_threads.iter().map(|t| t.pr_id.as_str()).collect();
+    let open: Vec<_> = s.my_threads.iter().filter(|t| !t.resolved).collect();
+    let prs: BTreeSet<&str> = open.iter().map(|t| t.pr_id.as_str()).collect();
     let ask = format!(
-        "Resolve the {} open threads you wrote in, on {} PRs. You can unresolve each one on GitHub.",
-        s.my_threads.len(),
+        "Resolve the {} open threads you wrote in, on {} PRs. They stay in the list until it \
+         reloads, so you can unresolve one from its PR.",
+        open.len(),
         prs.len()
     );
     let buttons = row()
