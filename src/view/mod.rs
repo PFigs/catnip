@@ -7,9 +7,7 @@ mod drawer;
 mod graph;
 mod sample;
 
-use std::collections::BTreeSet;
-
-use rune::{Color, Cx, El, Family, Icon, el, icon, row, text};
+use rune::{Color, Cx, El, Family, Icon, col, el, icon, row, text};
 use rune_kit::shell::{SidebarToggle, SplitView, Toolbar};
 use rune_kit::syntax::{Syntax, SyntaxTheme};
 use rune_kit::{
@@ -45,12 +43,6 @@ static MERGE: Icon = Icon {
     name: "pr-merge",
     view: 16.0,
     body: r#"<circle cx="4.5" cy="3.5" r="1.75" stroke="currentColor" stroke-width="1.4" fill="none"/><circle cx="4.5" cy="12.5" r="1.75" stroke="currentColor" stroke-width="1.4" fill="none"/><circle cx="11.5" cy="9" r="1.75" stroke="currentColor" stroke-width="1.4" fill="none"/><path d="M4.5 5.25V10.75M4.5 5.25C4.5 7.5 6.5 9 9.75 9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none"/>"#,
-};
-/// A price tag: a label.
-static TAG: Icon = Icon {
-    name: "pr-tag",
-    view: 16.0,
-    body: r#"<path d="M2.5 2.5H8L13.5 8L8 13.5L2.5 8Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" fill="none"/><circle cx="5.5" cy="5.5" r="1" fill="currentColor"/>"#,
 };
 static GEAR: Icon = Icon {
     name: "pr-gear",
@@ -352,13 +344,7 @@ fn filters(s: &App, k: &Kit, room: f32, layer: &mut Vec<El>) -> El {
     // Refresh comes first and always shows.
     let room = room - (FILTER_ICON + GAP);
     let icons = 2.0 * (FILTER_ICON + GAP);
-    // The label menu and the chips of the picked labels always show.
-    let room = room - (FILTER_ICON + GAP);
-    let mut pinned: f32 = groups.keys().map(|g| width(g)).sum::<f32>()
-        + s.picked_labels
-            .iter()
-            .map(|l| width(l) + ICON_ROOM)
-            .sum::<f32>();
+    let mut pinned: f32 = groups.keys().map(|g| width(g)).sum::<f32>();
     // Too tight for the icons and "+N": save and clear move into the "+N" menu.
     let icons_fit = room - pinned - icons - MORE_WIDTH >= 0.0;
     if icons_fit {
@@ -400,18 +386,6 @@ fn filters(s: &App, k: &Kit, room: f32, layer: &mut Vec<El>) -> El {
     let mut bar = row().gap(GAP).items_center().child(refresh_button(s, k));
     if icons_fit {
         bar = bar.child(save).child(clear);
-    }
-    bar = bar.child(label_menu(s, k, layer));
-    for label in &s.picked_labels {
-        let name = label.clone();
-        let chip = Button::new(label.clone())
-            .variant(ButtonVariant::Contrast)
-            .icon(&glyphs::CLOSE)
-            .help(format!("Stop the filter on the label {label}"))
-            .on_press(move |s: &mut App| s.toggle_label(&name))
-            .build(k)
-            .key(format!("label-chip-{label}"));
-        bar = bar.child(chip);
     }
     for (name, group) in groups {
         let x = name.clone();
@@ -477,43 +451,77 @@ fn filters(s: &App, k: &Kit, room: f32, layer: &mut Vec<El>) -> El {
     bar.key("filters")
 }
 
-/// The tag button and its menu: every label of the listed PRs, checked when it picks them.
-fn label_menu(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
-    let trigger = IconButton::new(&TAG)
+/// The labels of the listed PRs, picked like the authors, in a bar below the toolbar. Those
+/// past `room` points go in "+N". None when no listed PR has a label.
+fn label_bar(s: &App, k: &Kit, room: f32, layer: &mut Vec<El>) -> Option<El> {
+    if s.labels.is_empty() {
+        return None;
+    }
+    let width = |label: &str| rune::text::measure(label, &[], k.ty.ui_medium, None).0 + 24.0 + GAP;
+    // The bar's padding, then the clear button.
+    let mut budget = room - 24.0 - (FILTER_ICON + GAP);
+    let widths: Vec<f32> = s.labels.iter().map(|l| width(l)).collect();
+    if widths.iter().sum::<f32>() > budget {
+        budget -= MORE_WIDTH;
+    }
+    let mut used = 0.0;
+    let fit = widths
+        .iter()
+        .take_while(|w| {
+            used += *w;
+            used <= budget
+        })
+        .count();
+    let clear = IconButton::new(&glyphs::CLOSE)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Large)
-        .label("Labels")
-        .help("Filter the PRs by label")
-        .expanded(s.labels_menu)
-        .on_press(|s: &mut App| s.labels_menu = !s.labels_menu)
+        .label("Clear labels")
+        .help("Clear the picked labels")
+        .disabled(s.picked_labels.is_empty())
+        .on_press(|s: &mut App| s.clear_labels())
         .build(k)
-        .key("labels-menu");
-    let mut menu = Menu::new("labels")
-        .trigger(trigger)
-        .open(s.labels_menu)
-        .min_width(REVIEW_MENU_WIDTH);
-    let names: BTreeSet<&str> = (s.prs.iter())
-        .flat_map(|p| p.labels.iter().map(|l| l.name.as_str()))
-        .collect();
-    if names.is_empty() {
-        menu = menu.item(MenuItem::new("No labels on these PRs").disabled(true));
+        .key("clear-labels");
+    let mut bar = row().gap(GAP).items_center().child(clear);
+    for label in &s.labels[..fit] {
+        let name = label.clone();
+        let button = author_button(label.clone(), s.picked_labels.contains(label))
+            .on_press(move |s: &mut App| s.toggle_label(&name))
+            .build(k)
+            .key(format!("label-{label}"));
+        bar = bar.child(button);
     }
-    for name in names {
-        let label = name.to_owned();
-        menu = menu.item(
-            MenuItem::new(name)
-                .checked(s.picked_labels.contains(name))
-                .on_select(move |s: &mut App| s.toggle_label(&label)),
+    let rest = &s.labels[fit..];
+    if !rest.is_empty() {
+        let picked = rest.iter().filter(|l| s.picked_labels.contains(*l)).count();
+        let text = match picked {
+            0 => format!("+{}", rest.len()),
+            n => format!("+{} ({n})", rest.len()),
+        };
+        let trigger = author_button(text, picked > 0)
+            .expanded(s.more_labels)
+            .on_press(|s: &mut App| s.more_labels = !s.more_labels)
+            .build(k)
+            .key("more-labels");
+        let menu = rest.iter().fold(
+            Menu::new("more-labels-menu")
+                .trigger(trigger)
+                .open(s.more_labels)
+                .min_width(REVIEW_MENU_WIDTH),
+            |m, l| {
+                let name = l.clone();
+                m.item(
+                    MenuItem::new(l.clone())
+                        .checked(s.picked_labels.contains(l))
+                        .on_select(move |s: &mut App| s.toggle_label(&name)),
+                )
+            },
+        );
+        bar = bar.child(
+            menu.on_close(|s: &mut App| s.more_labels = false)
+                .build(k, layer),
         );
     }
-    menu.separator()
-        .item(
-            MenuItem::new("Clear labels")
-                .disabled(s.picked_labels.is_empty())
-                .on_select(|s: &mut App| s.clear_labels()),
-        )
-        .on_close(|s: &mut App| s.labels_menu = false)
-        .build(k, layer)
+    Some(row().key("label-bar").w_full().px(12.0).py(6.0).child(bar))
 }
 
 /// The CI button and its menu: the mark of the open PR, with the label "CI" when `labeled`.
@@ -847,7 +855,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         + if full { extra } else { 0.0 };
     // The form changes only past a margin, so a small error in `extra` cannot flip it each frame.
     let margin = if full { -SWITCH_MARGIN } else { SWITCH_MARGIN };
-    let tight = room - extra < 4.0 * (FILTER_ICON + GAP) + MORE_WIDTH + margin;
+    let tight = room - extra < 3.0 * (FILTER_ICON + GAP) + MORE_WIDTH + margin;
     let room = room - if tight { 0.0 } else { extra };
     let toolbar = Toolbar::new()
         .leading(filters(s, &k, room, &mut layer))
@@ -855,6 +863,15 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let main = match s.graph_open {
         true => graph::view(s, &k),
         false => cat::over(s, detail::view(s, cx, &k, &mut layer), &k),
+    };
+    let bar_room = cx.layout_with("label-bar", width).unwrap_or(0.0);
+    let main = match label_bar(s, &k, bar_room, &mut layer) {
+        Some(bar) => col()
+            .w_full()
+            .h_full()
+            .child(bar)
+            .child(main.grow(1.0).min_h(0.0)),
+        None => main,
     };
     dialogs::build(s, &k, &mut layer);
     layer.extend(toast(s, &k));
@@ -1073,19 +1090,35 @@ mod tests {
     }
 
     #[test]
-    fn a_label_in_the_pr_header_filters_the_list_and_its_toolbar_chip_ends_the_filter() {
+    fn the_labels_sit_in_a_bar_below_the_toolbar_and_pick_the_prs_like_authors() {
         let mut rt = runtime((1400.0, 900.0));
         let all = rt.state.shown.len();
-        let chip = find(&rt, "label-performance").expect("the label in the header");
+        let button = find(&rt, "label-bug").expect("the bug label in the bar");
+        let header = find(&rt, "pr-header").expect("the PR header").rect;
+        assert!(
+            button.rect[1] >= 48.0 && button.rect[1] + button.rect[3] <= header[1],
+            "below the toolbar, over the PR: {:?}",
+            button.rect
+        );
+        click(&mut rt, &button);
+        settle(&mut rt);
+        assert_eq!(
+            rt.state.shown.len(),
+            2,
+            "the PR with the label, and the open one"
+        );
+        let chip = find(&rt, "pr-label-performance").expect("the label in the header");
         click(&mut rt, &chip);
         settle(&mut rt);
-        assert_eq!(rt.state.shown.len(), 1, "only the PR with the label");
-        let filter = find(&rt, "label-chip-performance").expect("the chip in the toolbar");
-        assert!(filter.rect[1] + filter.rect[3] <= 48.0, "{:?}", filter.rect);
-        click(&mut rt, &filter);
+        assert_eq!(
+            rt.state.picked_labels.len(),
+            2,
+            "a header label picks its button too"
+        );
+        let clear = find(&rt, "clear-labels").expect("the clear button");
+        click(&mut rt, &clear);
         settle(&mut rt);
         assert_eq!(rt.state.shown.len(), all);
-        assert!(find(&rt, "label-chip-performance").is_none());
     }
 
     #[test]
@@ -1433,7 +1466,7 @@ mod tests {
 
     #[test]
     fn a_resolved_thread_is_one_line_and_resolve_shows_only_when_github_allows() {
-        let mut rt = runtime((1400.0, 900.0));
+        let mut rt = runtime((1400.0, 1000.0));
         rt.state.conversation_open = false;
         for f in 0..5 {
             rt.state.diff.set_collapsed(f, f != 1 && f != 2);

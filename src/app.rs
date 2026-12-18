@@ -229,7 +229,9 @@ pub struct App {
     pub picked: BTreeSet<String>,
     /// The labels that pick the PRs of the list.
     pub picked_labels: BTreeSet<String>,
-    pub labels_menu: bool,
+    /// The label buttons of the bar below the toolbar.
+    pub labels: Vec<String>,
+    pub more_labels: bool,
     /// The drawer's search field; its text is not saved.
     pub pr_search: TextEdit,
     generation: u64,
@@ -562,7 +564,8 @@ impl App {
             store,
             picked: settings.authors.iter().cloned().collect(),
             picked_labels: settings.labels.iter().cloned().collect(),
-            labels_menu: false,
+            labels: Vec::new(),
+            more_labels: false,
             settings,
             me: String::new(),
             suggestions: Vec::new(),
@@ -2000,6 +2003,7 @@ impl App {
     /// so the drawer does not jump under the pointer.
     pub fn refilter(&mut self) {
         self.authors = model::author_chips(&self.prs, &self.picked);
+        self.labels = model::label_chips(&self.prs, &self.picked_labels);
         let mut shown = model::visible(
             &self.prs,
             &self.me,
@@ -2153,7 +2157,7 @@ impl App {
 
     pub fn clear_labels(&mut self) {
         self.picked_labels.clear();
-        self.labels_menu = false;
+        self.more_labels = false;
         self.save_labels();
     }
 
