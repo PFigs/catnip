@@ -96,6 +96,12 @@ pub enum Msg {
         branch: Option<String>,
         answer: Result<(), String>,
     },
+    /// The answer to the removal of the label `label` from PR `id`.
+    LabelRemoved {
+        id: String,
+        label: String,
+        answer: Result<(), String>,
+    },
     /// The answer to the merge of PR `id`, named `name`.
     Merged {
         id: String,
@@ -977,6 +983,17 @@ impl App {
                 branch,
                 answer,
             } => self.closed(&id, name, branch, answer),
+            Msg::LabelRemoved { id, label, answer } => {
+                let name = self.pr_name(&id);
+                if let Err(e) = answer {
+                    return self.notify(format!("Removal of the label {label} failed: {e}"), true);
+                }
+                if let Some(pr) = self.prs.iter_mut().find(|p| p.id == id) {
+                    pr.labels.retain(|l| l.name != label);
+                }
+                self.refilter();
+                self.notify(format!("Removed the label {label} from {name}"), false);
+            }
             Msg::Merged { id, name, answer } => {
                 self.merge_sending = false;
                 match answer {
@@ -2106,6 +2123,24 @@ impl App {
     pub fn close_group_dialog(&mut self) {
         self.naming_group = false;
         self.group_edit = TextEdit::new("");
+    }
+
+    /// Takes the label `label` off the open PR on GitHub.
+    pub fn remove_label(&mut self, label: &str) {
+        let Some(pr) = self.current() else {
+            return;
+        };
+        let Some(found) = pr.labels.iter().find(|l| l.name == label) else {
+            return;
+        };
+        let req = github::remove_label(&pr.id, &found.id);
+        let id = pr.id.clone();
+        let label = label.to_owned();
+        self.net.send(req, move |a| Msg::LabelRemoved {
+            id,
+            label,
+            answer: a.and_then(|t| github::parse_done(&t)),
+        });
     }
 
     /// Adds `label` to the label filter, or takes it out.
@@ -5298,6 +5333,36 @@ diff --git a/Cargo.lock b/Cargo.lock
 
     fn bodies(reqs: &[Request]) -> Vec<&str> {
         reqs.iter().filter_map(|r| r.body.as_deref()).collect()
+    }
+
+    #[test]
+    fn a_removed_label_leaves_the_open_pr_and_a_failed_removal_keeps_it() {
+        let mut app = app(vec![pr("A", "a1"), pr("B", "b1")]);
+        app.prs[0].labels = vec![crate::model::Label {
+            id: "LA_1".into(),
+            name: "bug".into(),
+            color: "d73a4a".into(),
+        }];
+        app.select("A");
+        sent(&app);
+        app.remove_label("bug");
+        let reqs = sent(&app);
+        let body = bodies(&reqs)[0];
+        assert!(
+            body.contains("removeLabelsFromLabelable(") && body.contains("LA_1"),
+            "{body}"
+        );
+        let removed = |answer| Msg::LabelRemoved {
+            id: "A".into(),
+            label: "bug".into(),
+            answer,
+        };
+        app.apply(removed(Err("Must have triage access".into())));
+        assert_eq!(app.pr("A").unwrap().labels.len(), 1);
+        assert!(app.toast.as_ref().unwrap().failed);
+        app.apply(removed(Ok(())));
+        assert!(app.pr("A").unwrap().labels.is_empty());
+        assert!(!app.toast.as_ref().unwrap().failed);
     }
 
     #[test]

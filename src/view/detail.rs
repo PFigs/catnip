@@ -176,7 +176,16 @@ fn header(pr: &Pr, base: Option<&Pr>, detail: Option<&Detail>, launch: Option<El
             .on_press(move |s: &mut App| s.toggle_label(&name))
             .build(k)
             .key(format!("label-{}", label.name));
-        facts = facts.child(chip);
+        let gone = label.name.clone();
+        let remove = IconButton::new(&glyphs::CLOSE)
+            .variant(IconButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .label(format!("Remove the label {}", label.name))
+            .help(format!("Remove the label {} from this PR", label.name))
+            .on_press(move |s: &mut App| s.remove_label(&gone))
+            .build(k)
+            .key(format!("remove-label-{}", label.name));
+        facts = facts.child(row().items_center().child(chip).child(remove));
     }
     facts = facts.children(launch);
     col()

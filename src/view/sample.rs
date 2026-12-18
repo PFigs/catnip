@@ -147,6 +147,7 @@ pub fn sample(s: &mut App) {
     prs[0].base_branch = prs[3].head_branch.clone();
     prs[10].author = "me".into();
     let label = |name: &str, color: &str| crate::model::Label {
+        id: format!("LA_{name}"),
         name: name.into(),
         color: color.into(),
     };
