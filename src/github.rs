@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 use crate::model::{
-    Ci, Entry, EntryKind, Event, Happened, MyReview, MyThread, Pr, ReviewState, is_scope,
+    Ci, Entry, EntryKind, Event, Happened, Label, MyReview, MyThread, Pr, ReviewState, is_scope,
 };
 
 const GRAPHQL: &str = "https://api.github.com/graphql";
@@ -148,7 +148,7 @@ pub fn prs(scopes: &[String], me: &str, after: Option<&str>) -> Request {
             nodes { ... on PullRequest {
               id number title url isDraft additions deletions headRefOid updatedAt createdAt
               headRefName baseRefName isCrossRepository body
-              repository { nameWithOwner } author { login }
+              repository { nameWithOwner } author { login } labels(first: 20) { nodes { name color } }
               commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
               reviews(last: 10, author: $me, states: [APPROVED, COMMENTED, CHANGES_REQUESTED]) {
                 nodes { state commit { oid } } } } } } }",
@@ -252,6 +252,12 @@ pub fn parse_prs(text: &str, page: usize) -> Result<(Vec<Pr>, Next), String> {
                 &str_at(n, "/body"),
                 &str_at(n, "/repository/nameWithOwner"),
             ),
+            labels: nodes(n, "/labels/nodes")
+                .map(|l| Label {
+                    name: str_at(l, "/name"),
+                    color: str_at(l, "/color"),
+                })
+                .collect(),
         })
         .collect();
     let next = match search["pageInfo"]["hasNextPage"].as_bool() {
@@ -997,6 +1003,7 @@ mod tests {
                     { "id": "PR_1", "number": 7, "title": "Fix", "url": "u", "isDraft": false,
                       "additions": 3, "deletions": 1, "headRefOid": "h1",
                       "body": "Depends on #3",
+                      "labels": { "nodes": [{ "name": "bug", "color": "d73a4a" }] },
                       "repository": { "nameWithOwner": "acme/api" }, "author": null,
                       "commits": { "nodes": [{ "commit": { "committedDate": "2026-01-02T00:00:00Z" } }] },
                       "reviews": { "nodes": [
@@ -1015,6 +1022,13 @@ mod tests {
         );
         assert_eq!(prs[0].last_commit, "2026-01-02T00:00:00Z");
         assert_eq!(prs[0].mentions, [("acme/api".to_owned(), 3)]);
+        assert_eq!(
+            prs[0].labels,
+            [Label {
+                name: "bug".into(),
+                color: "d73a4a".into()
+            }]
+        );
         assert_eq!(
             prs[0].my_reviews,
             [

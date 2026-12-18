@@ -281,7 +281,18 @@ fn footer(s: &App, k: &Kit) -> El {
     let line = |t: String| text(t).font(k.ty.small).color(k.c.text_muted).wrap();
     let mut footer = col().gap(6.0).px(4.0).py(4.0);
     let query = s.pr_search.text.trim();
-    let found = || model::visible(&s.prs, &s.me, s.quick, &s.picked, query, s.settings.sort).len();
+    let found = || {
+        model::visible(
+            &s.prs,
+            &s.me,
+            s.quick,
+            &s.picked,
+            &s.picked_labels,
+            query,
+            s.settings.sort,
+        )
+        .len()
+    };
     let status = match (&s.error, s.loading, s.has_scope()) {
         (Some(e), _, _) => e.clone(),
         (None, _, true) if s.quick == Quick::MyThreads => match s.threads_loading {

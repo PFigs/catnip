@@ -114,6 +114,7 @@ fn pr(n: u64, repo: &str, author: &str, title: &str, at: &str) -> Pr {
         base_branch: "main".into(),
         fork: false,
         mentions: Vec::new(),
+        labels: Vec::new(),
     }
 }
 
@@ -145,6 +146,12 @@ pub fn sample(s: &mut App) {
     prs[0].head_branch = "ann/retry-jitter".into();
     prs[0].base_branch = prs[3].head_branch.clone();
     prs[10].author = "me".into();
+    let label = |name: &str, color: &str| crate::model::Label {
+        name: name.into(),
+        color: color.into(),
+    };
+    prs[0].labels = vec![label("performance", "a2eeef"), label("api", "0e8a16")];
+    prs[1].labels = vec![label("bug", "d73a4a")];
     let reviewed = |state, head: &str| MyReview {
         state,
         commit: head.into(),

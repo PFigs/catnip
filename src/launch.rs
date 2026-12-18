@@ -518,6 +518,7 @@ mod tests {
             base_branch: "main".into(),
             fork: false,
             mentions: Vec::new(),
+            labels: Vec::new(),
         }
     }
 

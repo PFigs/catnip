@@ -158,6 +158,26 @@ fn header(pr: &Pr, base: Option<&Pr>, detail: Option<&Detail>, launch: Option<El
         (Some(d), None) => facts.child(muted(format!("{} → {}", d.head_branch, d.base_branch))),
         (None, _) => facts,
     };
+    for label in &pr.labels {
+        let name = label.name.clone();
+        let dot = super::hex(&format!("#{}", label.color));
+        let shown = label.name.clone();
+        let chip = Button::new(label.name.clone())
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Small)
+            .label_with(move |style, color| {
+                row()
+                    .gap(6.0)
+                    .items_center()
+                    .child(el().size(8.0, 8.0).radius(4.0).fill(dot))
+                    .child(text(shown).font(style).color(color))
+            })
+            .help(format!("Filter the PRs by the label {}", label.name))
+            .on_press(move |s: &mut App| s.toggle_label(&name))
+            .build(k)
+            .key(format!("label-{}", label.name));
+        facts = facts.child(chip);
+    }
     facts = facts.children(launch);
     col()
         .key("pr-header")
