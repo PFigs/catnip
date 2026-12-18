@@ -280,7 +280,7 @@ pub enum Row {
     Thread(usize),
 }
 
-/// An unresolved review thread the viewer wrote in, on an open PR, with its latest comment.
+/// A review thread the viewer wrote in, unresolved when the list loaded, on an open PR, with its latest comment.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MyThread {
     pub id: String,
@@ -292,6 +292,8 @@ pub struct MyThread {
     /// Its line in the diff; None for an outdated thread or a thread on a whole file.
     pub line: Option<u32>,
     pub last: Entry,
+    /// Resolved since the list loaded. It stays listed, so that an unresolve can find it.
+    pub resolved: bool,
 }
 
 /// The drawer rows of the threads that match `search`.
