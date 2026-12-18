@@ -150,6 +150,45 @@ fn close_pr(s: &App, delete_branch: bool, k: &Kit, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
+fn resolve_all(s: &App, k: &Kit, layer: &mut Vec<El>) {
+    let prs: BTreeSet<&str> = s.my_threads.iter().map(|t| t.pr_id.as_str()).collect();
+    let ask = format!(
+        "Resolve the {} open threads you wrote in, on {} PRs. You can unresolve each one on GitHub.",
+        s.my_threads.len(),
+        prs.len()
+    );
+    let buttons = row()
+        .gap(8.0)
+        .justify_end()
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut App| s.cancel_resolve_all())
+                .build(k),
+        )
+        .child(
+            Button::new("Resolve all")
+                .variant(ButtonVariant::Submit)
+                .on_press(|s: &mut App| s.confirm_resolve_all())
+                .build(k)
+                .key("confirm-resolve-all"),
+        );
+    Dialog::new("resolve-all", "Resolve all threads")
+        .open(true)
+        .width(420.0)
+        .fit()
+        .child(
+            col()
+                .gap(12.0)
+                .px(16.0)
+                .pb(16.0)
+                .child(text(ask).font(k.ty.small).color(k.c.text_muted).wrap())
+                .child(buttons),
+        )
+        .on_close(|s: &mut App| s.cancel_resolve_all())
+        .build(k, layer);
+}
+
 fn group_row(name: &str, authors: &BTreeSet<String>, k: &Kit) -> El {
     let gone = name.to_owned();
     let remove = IconButton::new(&glyphs::CLOSE)
@@ -462,6 +501,8 @@ pub fn build(s: &App, k: &Kit, layer: &mut Vec<El>) {
         name_group(s, k, layer);
     } else if let Some(delete_branch) = s.closing {
         close_pr(s, delete_branch, k, layer);
+    } else if s.resolving_all {
+        resolve_all(s, k, layer);
     } else if s.keys_open {
         key_sheet(s, k, layer);
     }

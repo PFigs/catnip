@@ -66,16 +66,16 @@ fn pr_row(s: &App, i: usize, grouped: bool, now: i64, k: &Kit) -> El {
 fn thread_row(s: &App, i: usize, now: i64, k: &Kit) -> El {
     let t = &s.my_threads[i];
     let repo = t.repo.rsplit('/').next().unwrap_or(&t.repo);
-    let file = t.path.rsplit('/').next().unwrap_or(&t.path);
-    let place = t.line.map_or(file.to_owned(), |l| format!("{file}:{l}"));
+    let file = middle(t.path.rsplit('/').next().unwrap_or(&t.path), 24);
+    let place = t.line.map_or(file.clone(), |l| format!("{file}:{l}"));
     let subtitle = format!(
-        "{repo}#{} · {place} · {} {}",
+        "{place} · {repo}#{} · {} {}",
         t.number,
         t.last.author,
         age(&t.last.at, now)
     );
     let first_line = t.last.body.lines().next().unwrap_or_default().to_owned();
-    let mut r = SidebarRow::new(first_line)
+    let mut r = SidebarRow::new(t.title.clone())
         .height(ROW)
         .subtitle(subtitle)
         .select_only()
@@ -88,7 +88,20 @@ fn thread_row(s: &App, i: usize, now: i64, k: &Kit) -> El {
         let bubble = icon(&BUBBLE, 14.0).color(k.c.bg_accent);
         r = r.status(RowStatus::Other(bubble.help("Someone answered after you")));
     }
-    r.build(k).key(format!("thread-{}", t.id))
+    r.build(k).help(first_line).key(format!("thread-{}", t.id))
+}
+
+/// `name` cut to `max` characters in the middle, so that its end, such as the extension, shows.
+fn middle(name: &str, max: usize) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= max {
+        return name.to_owned();
+    }
+    let head = (max - 1) / 2;
+    let tail = max - 1 - head;
+    let start: String = chars[..head].iter().collect();
+    let end: String = chars[chars.len() - tail..].iter().collect();
+    format!("{start}…{end}")
 }
 
 /// One stack of placeholder PR cards: each drops in after the one above it. Stack 0 is the
@@ -285,11 +298,22 @@ fn footer(s: &App, k: &Kit) -> El {
         .on_press(|s: &mut App| s.open_settings())
         .build(k)
         .key("open-settings");
+    let resolve_all = (s.quick == Quick::MyThreads && !s.my_threads.is_empty()).then(|| {
+        let busy = s.resolve_batch.is_some();
+        Button::new(if busy { "Resolving…" } else { "Resolve all" })
+            .variant(ButtonVariant::Outline)
+            .disabled(busy)
+            .on_press(|s: &mut App| s.ask_resolve_all())
+            .build(k)
+            .key("resolve-all")
+    });
     footer = footer.child(
         row()
             .w_full()
+            .gap(8.0)
             .items_center()
             .child(line(status).grow(1.0))
+            .children(resolve_all)
             .child(settings),
     );
     if !s.has_scope() && !s.loading {
