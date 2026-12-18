@@ -91,7 +91,9 @@ fn thread_row(s: &App, i: usize, now: i64, k: &Kit) -> El {
         let bubble = icon(&BUBBLE, 14.0).color(k.c.bg_accent);
         r = r.status(RowStatus::Other(bubble.help("Someone answered after you")));
     }
-    r.build(k).help(first_line).key(format!("thread-{}", t.id))
+    let row = r.build(k).help(first_line).key(format!("thread-{}", t.id));
+    // A resolved thread fades, as it does in the diff.
+    if t.resolved { row.opacity(0.6) } else { row }
 }
 
 /// `name` cut to `max` characters in the middle, so that its end, such as the extension, shows.

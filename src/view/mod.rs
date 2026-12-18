@@ -1087,6 +1087,14 @@ mod tests {
             "a long file name keeps its line: {texts:?}"
         );
         assert!(!texts.iter().any(|t| t.contains("Why 3?")), "{texts:?}");
+        assert_eq!(find(&rt, "thread-T1").unwrap().opacity, 1.0, "open: plain");
+        rt.state.my_threads[0].resolved = true;
+        rt.invalidate();
+        settle(&mut rt);
+        assert!(
+            find(&rt, "thread-T1").unwrap().opacity < 1.0,
+            "resolved: faded"
+        );
     }
 
     #[test]
