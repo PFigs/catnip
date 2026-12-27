@@ -2,6 +2,8 @@
 #![recursion_limit = "256"]
 
 pub mod app;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod autopilot;
 pub mod cat;
 pub mod github;
 pub mod graph;

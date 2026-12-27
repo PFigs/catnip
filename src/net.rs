@@ -87,6 +87,12 @@ impl<M: Send + 'static> Net<M> {
     }
 }
 
+/// Sends `req` and waits for the answer, for code that runs without the window.
+#[cfg(all(not(test), not(target_arch = "wasm32")))]
+pub fn fetch(req: &Request) -> Answer {
+    transport::fetch(req)
+}
+
 /// The message for an answer that is not a success. `sign_in` says how to get a new token.
 #[cfg(not(test))]
 fn status_error(status: u16, body: &str, sign_in: &str) -> String {
@@ -188,7 +194,7 @@ mod transport {
         })
     }
 
-    fn fetch(req: &Request) -> Answer {
+    pub(super) fn fetch(req: &Request) -> Answer {
         let auth = format!("Bearer {}", token()?);
         let answer = match &req.body {
             Some(body) => agent()

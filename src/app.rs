@@ -2990,10 +2990,7 @@ impl App {
             self.notify("Set a launcher in Settings".into(), true);
             return;
         }
-        let source = match self.settings.checkouts.get(&pr.repo) {
-            Some(checkout) => launch::Source::Checkout(launch::home(checkout)),
-            None => launch::Source::Clone(format!("https://github.com/{}.git", pr.repo)),
-        };
+        let source = launch::source(&self.settings.checkouts, &pr.repo);
         let job = launch::Job {
             launcher: self.settings.launcher.clone(),
             action: action.clone(),

@@ -1,6 +1,7 @@
 //! Launch actions: a command for a PR, run in the terminal the user's launcher opens, in a
 //! worktree of the PR.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use rune::{Chord, TextEdit};
@@ -230,6 +231,14 @@ pub fn line(launcher: &str, action: &Action, pr: &Pr, dir: &Path) -> String {
     })
 }
 
+/// Where the code of `repo` comes from: the checkout of the user, or else a clone from GitHub.
+pub fn source(checkouts: &BTreeMap<String, String>, repo: &str) -> Source {
+    match checkouts.get(repo) {
+        Some(checkout) => Source::Checkout(home(checkout)),
+        None => Source::Clone(format!("https://github.com/{repo}.git")),
+    }
+}
+
 /// The worktree folder of `pr` under `root`.
 pub fn folder(root: &Path, pr: &Pr) -> PathBuf {
     root.join(&pr.repo).join(&pr.head_branch)
@@ -244,7 +253,7 @@ pub fn home(path: &str) -> PathBuf {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{start, worktree};
+pub use native::{git, start, worktree};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -267,7 +276,7 @@ mod native {
     }
 
     /// Runs git in `dir`. The error is the last line git wrote.
-    fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         let out = Command::new("git")
             .arg("-C")
             .arg(dir)
