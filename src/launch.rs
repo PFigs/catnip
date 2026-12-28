@@ -244,7 +244,7 @@ pub fn home(path: &str) -> PathBuf {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{start, worktree};
+pub use native::{git, start, worktree};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -267,7 +267,7 @@ mod native {
     }
 
     /// Runs git in `dir`. The error is the last line git wrote.
-    fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         let out = Command::new("git")
             .arg("-C")
             .arg(dir)
