@@ -21,6 +21,8 @@ pub const SHEET: &[(&str, &[Line])] = &[
             (&["2"], "Acted on"),
             (&["3"], "All PRs"),
             (&["4"], "My open threads"),
+            #[cfg(not(target_arch = "wasm32"))]
+            (&["5"], "Autopilot"),
             (&["B"], "Show or hide the PR list"),
             (&["G"], "Show or hide the PR graph"),
             (&["R"], "Refresh all"),

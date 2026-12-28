@@ -148,10 +148,6 @@ pub fn step(row: &Row, pr: &Pr, kind: Kind, config: &Config, now: i64) -> Action
 /// The rows of the PRs, by `owner/name#number`.
 pub type Rows = BTreeMap<String, Row>;
 
-fn key(pr: &Pr) -> String {
-    format!("{}#{}", pr.repo, pr.number)
-}
-
 /// The JSON file at `path`, or the default when there is none.
 fn read<T: Default + for<'a> Deserialize<'a>>(path: &Path) -> Result<T, String> {
     match std::fs::read_to_string(path) {
@@ -170,6 +166,28 @@ fn save_rows(path: &Path, rows: &Rows) -> Result<(), String> {
         .and_then(|_| std::fs::write(&new, text))
         .and_then(|_| std::fs::rename(&new, path))
         .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Where the loop stands on a PR, in a few words for the drawer.
+fn words(row: &Row) -> String {
+    let round = row.round;
+    match &row.reviewed {
+        _ if !row.stopped.is_empty() => format!("Stopped: {}", row.stopped),
+        None => "Waiting for its first review".into(),
+        Some((_, Verdict::Pass)) => format!("Round {round} passed"),
+        Some((head, _)) if row.commented.as_ref().is_some_and(|(at, _)| at == head) => {
+            format!("Round {round}: waiting for the author")
+        }
+        Some(_) => format!("Round {round}: fixing"),
+    }
+}
+
+/// Where the loop stands on each PR of the state file, by `owner/name#number`.
+pub fn statuses() -> BTreeMap<String, String> {
+    let rows: Rows = read(&launch::home(STATE)).unwrap_or_default();
+    rows.iter()
+        .map(|(k, row)| (k.clone(), words(row)))
+        .collect()
 }
 
 /// Runs `program` in `dir` and gives what it printed. An exit code outside `ok` is an error
@@ -419,7 +437,7 @@ fn fix(ctx: &Context, pr: &Pr, row: &Row) -> Result<Row, String> {
 fn advance(ctx: &Context, pr: &Pr, kind: Kind, row: Row) -> Row {
     let action = step(&row, pr, kind, &ctx.config, store::now());
     if !matches!(action, Action::Nothing | Action::Wait) {
-        eprintln!("catnip autopilot: {}: {action:?}", key(pr));
+        eprintln!("catnip autopilot: {}: {action:?}", pr.key());
     }
     let done = match action {
         Action::Nothing | Action::Wait => Ok(row.clone()),
@@ -430,7 +448,7 @@ fn advance(ctx: &Context, pr: &Pr, kind: Kind, row: Row) -> Row {
         Action::Approve => submit(pr, ReviewState::Approved, "").map(|_| row.clone()),
     };
     done.unwrap_or_else(|stopped| {
-        eprintln!("catnip autopilot: {}: stopped: {stopped}", key(pr));
+        eprintln!("catnip autopilot: {}: stopped: {stopped}", pr.key());
         Row { stopped, ..row }
     })
 }
@@ -493,12 +511,12 @@ fn pass(ctx: &Context, state: &Path) -> Result<(), String> {
                     let row = rows
                         .lock()
                         .unwrap()
-                        .get(&key(pr))
+                        .get(&pr.key())
                         .cloned()
                         .unwrap_or_default();
                     let row = advance(ctx, pr, *kind, row);
                     let mut rows = rows.lock().unwrap();
-                    rows.insert(key(pr), row);
+                    rows.insert(pr.key(), row);
                     if let Err(e) = save_rows(state, &rows) {
                         *failed.lock().unwrap() = Some(e);
                         break;

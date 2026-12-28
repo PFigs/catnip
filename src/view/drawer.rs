@@ -37,6 +37,13 @@ fn pr_row(s: &App, i: usize, grouped: bool, now: i64, k: &Kit) -> El {
     if let Some(words) = verdict_words(m) {
         subtitle = format!("{subtitle} · {words}");
     }
+    if let Some(words) = s
+        .autopilot
+        .get(&pr.key())
+        .filter(|_| s.quick == Quick::Autopilot)
+    {
+        subtitle = format!("{subtitle} · {words}");
+    }
     let id = pr.id.clone();
     let mut r = SidebarRow::new(pr.title.clone())
         .height(ROW)
@@ -230,15 +237,16 @@ pub fn title(s: &App, k: &Kit) -> El {
     row().w_full().pl(8.0).child(search(s, k).grow(1.0))
 }
 
-/// To review, Acted on, All and Threads, which pick what the list shows.
+/// To review, Acted on, All, Threads and Autopilot, which pick what the list shows.
 fn quick_filter(s: &App, k: &Kit) -> El {
-    const KEYS: [&str; 4] = ["1", "2", "3", "4"];
+    const KEYS: [&str; 5] = ["1", "2", "3", "4", "5"];
     let buttons = Quick::ALL.iter().enumerate().map(|(i, &quick)| {
         let glyph = match quick {
             Quick::ToReview => &glyphs::EYE,
             Quick::ActedOn => &glyphs::CHECK,
             Quick::All => &LIST,
             Quick::MyThreads => &BUBBLE,
+            Quick::Autopilot => &PLANE,
         };
         let variant = match s.quick == quick {
             true => IconButtonVariant::Contrast,
@@ -265,6 +273,12 @@ static LIST: Icon = Icon {
     name: "pr-list",
     view: 16.0,
     body: r#"<path d="M6 4H13M6 8H13M6 12H13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none"/><circle cx="3" cy="4" r="0.9" fill="currentColor"/><circle cx="3" cy="8" r="0.9" fill="currentColor"/><circle cx="3" cy="12" r="0.9" fill="currentColor"/>"#,
+};
+
+static PLANE: Icon = Icon {
+    name: "autopilot",
+    view: 16.0,
+    body: r#"<path d="M2 7.5L14 2L9.5 14L7.5 9.5Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" fill="none"/>"#,
 };
 
 /// The list icons on the left, and the sort and graph buttons on the right.
@@ -304,6 +318,9 @@ fn footer(s: &App, k: &Kit) -> El {
                 format!("{open} open threads you wrote in")
             }
         },
+        (None, false, true) if s.quick == Quick::Autopilot && s.autopilot.is_empty() => {
+            "Autopilot runs on no PR. Start it with `catnip autopilot`.".into()
+        }
         (None, true, _) => format!("Loading… {}", s.prs.len()),
         (None, false, false) => "Add a scope in Settings".into(),
         (None, false, true) if !query.is_empty() && found() == 0 => {
