@@ -1,10 +1,10 @@
 //! `catnip autopilot`: reviews the picked PRs with revmux, fixes and pushes to their branch,
 //! and approves them once a review passes and CI is green.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -118,6 +118,9 @@ pub fn step(row: &Row, pr: &Pr, kind: Kind, config: &Config, now: i64) -> Action
     if pr.draft || pr.ci == Some(Ci::Runs) {
         return Action::Wait;
     }
+    if pr.ci.is_none() {
+        return Action::Stop("no CI on the head commit".into());
+    }
     let verdict = match &row.reviewed {
         Some((head, verdict)) if *head == pr.head => *verdict,
         _ if row.round >= config.max_rounds => {
@@ -128,7 +131,6 @@ pub fn step(row: &Row, pr: &Pr, kind: Kind, config: &Config, now: i64) -> Action
     match (verdict, pr.ci) {
         (Verdict::Question, _) => Action::Stop("revmux raised an open question".into()),
         (Verdict::Pass, Some(Ci::Passes)) => Action::Approve,
-        (Verdict::Pass, None) => Action::Stop("no CI on the head commit".into()),
         _ if row.round >= config.max_rounds => {
             Action::Stop(format!("still failing after {} rounds", row.round))
         }
@@ -162,8 +164,11 @@ fn read<T: Default + for<'a> Deserialize<'a>>(path: &Path) -> Result<T, String> 
 fn save_rows(path: &Path, rows: &Rows) -> Result<(), String> {
     let text = serde_json::to_string_pretty(rows).map_err(|e| e.to_string())?;
     let dir = path.parent().unwrap_or(Path::new("."));
+    // A rename replaces the file whole, so a failed write never leaves half of it.
+    let new = path.with_extension("json.new");
     std::fs::create_dir_all(dir)
-        .and_then(|_| std::fs::write(path, text))
+        .and_then(|_| std::fs::write(&new, text))
+        .and_then(|_| std::fs::rename(&new, path))
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -267,10 +272,17 @@ fn acts(finding: &Value) -> bool {
         && matches!(text(finding, "verified"), "confirmed" | "refined")
 }
 
-/// The findings of a review output. A missing or broken output is an error, never a pass.
+/// The findings of a review output. A missing or broken output, or one where a reviewer
+/// failed, is an error, never a pass.
 fn findings(review: &str) -> Result<Vec<Value>, String> {
     let text = std::fs::read_to_string(review).map_err(|e| format!("{review}: {e}"))?;
     let report: Value = serde_json::from_str(&text).map_err(|e| format!("{review}: {e}"))?;
+    if report["degraded"].as_array().is_some_and(|d| !d.is_empty()) {
+        return Err(format!(
+            "{review}: reviewers failed: {}",
+            report["degraded"]
+        ));
+    }
     report["findings"]
         .as_array()
         .cloned()
@@ -423,9 +435,11 @@ fn picked(ctx: &Context) -> Result<Vec<(Pr, Kind)>, String> {
     let me = github::parse_viewer(&fetch(&github::viewer())?)?.login;
     let mut prs = Vec::new();
     let mut after = None;
-    for page in 0..github::MAX_PAGES {
+    // The search gives at most 1,000 PRs, 20 pages of 50. Page 0 for each page leaves out the
+    // cap of the drawer's list.
+    for _ in 0..20 {
         let answer = fetch(&github::prs(&ctx.settings.scopes, &me, after.as_deref()))?;
-        let (more, next) = github::parse_prs(&answer, page)?;
+        let (more, next) = github::parse_prs(&answer, 0)?;
         prs.extend(more);
         match next {
             Next::Page(cursor) => after = Some(cursor),
@@ -451,6 +465,9 @@ fn picked(ctx: &Context) -> Result<Vec<(Pr, Kind)>, String> {
 fn pass(ctx: &Context, state: &Path) -> Result<(), String> {
     let picked = picked(ctx)?;
     let rows = Mutex::new(read::<Rows>(state)?);
+    // One PR at a time in a worktree, which two PRs from one branch share.
+    let worktrees: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>> = Mutex::default();
+    let failed = Mutex::new(None);
     let queue = Mutex::new(picked.iter());
     thread::scope(|s| {
         for _ in 0..ctx.config.at_once.max(1) {
@@ -458,6 +475,12 @@ fn pass(ctx: &Context, state: &Path) -> Result<(), String> {
                 loop {
                     let next = queue.lock().unwrap().next();
                     let Some((pr, kind)) = next else { break };
+                    if failed.lock().unwrap().is_some() {
+                        break;
+                    }
+                    let folder = launch::folder(&ctx.work.join("worktrees"), pr);
+                    let worktree = worktrees.lock().unwrap().entry(folder).or_default().clone();
+                    let _worktree = worktree.lock().unwrap();
                     let row = rows
                         .lock()
                         .unwrap()
@@ -467,14 +490,16 @@ fn pass(ctx: &Context, state: &Path) -> Result<(), String> {
                     let row = advance(ctx, pr, *kind, row);
                     let mut rows = rows.lock().unwrap();
                     rows.insert(key(pr), row);
+                    // A row that is not saved would run its step again in the next pass.
                     if let Err(e) = save_rows(state, &rows) {
-                        eprintln!("catnip autopilot: {e}");
+                        *failed.lock().unwrap() = Some(e);
+                        break;
                     }
                 }
             });
         }
     });
-    Ok(())
+    failed.into_inner().unwrap().map_or(Ok(()), Err)
 }
 
 /// `catnip autopilot`: a pass over the PRs every `poll_minutes`, until it is stopped.
@@ -598,8 +623,20 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_review_output_is_an_error_and_not_a_pass() {
+    fn a_missing_or_partial_review_is_an_error_and_not_a_pass() {
         assert!(findings("/nonexistent/round-1.json").is_err());
+        let partial =
+            std::env::temp_dir().join(format!("catnip-partial-{}.json", std::process::id()));
+        let output = r#"{"verdict": "pass", "findings": [], "degraded": ["grok"]}"#;
+        std::fs::write(&partial, output).unwrap();
+        assert!(findings(&partial.to_string_lossy()).is_err());
+    }
+
+    #[test]
+    fn a_pr_with_no_ci_stops_before_any_push() {
+        let row = reviewed("a1", Verdict::Fail, 1);
+        let action = step(&row, &pr("a1", None), Kind::Bot, &Config::default(), 0);
+        assert!(matches!(action, Action::Stop(_)), "{action:?}");
     }
 
     #[test]
