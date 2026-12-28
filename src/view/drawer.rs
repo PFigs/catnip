@@ -318,7 +318,7 @@ fn footer(s: &App, k: &Kit) -> El {
                 format!("{open} open threads you wrote in")
             }
         },
-        (None, false, true) if s.quick == Quick::Autopilot && s.shown.is_empty() => {
+        (None, false, true) if s.quick == Quick::Autopilot && s.autopilot.is_empty() => {
             "Autopilot runs on no PR. Start it with `catnip autopilot`.".into()
         }
         (None, true, _) => format!("Loading… {}", s.prs.len()),
