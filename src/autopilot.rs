@@ -246,10 +246,10 @@ fn ci_log(ctx: &Context, pr: &Pr) -> Result<String, String> {
     if pr.ci != Some(Ci::Fails) {
         return Ok(String::new());
     }
-    let list = [
-        "run", "list", "-R", &pr.repo, "--commit", &pr.head, "--status", "failure",
-    ];
-    let ids = ["--json", "databaseId", "--jq", ".[].databaseId"];
+    let list = ["run", "list", "-R", &pr.repo, "--commit", &pr.head];
+    let failed = r#".[] | select(.conclusion | IN("failure", "timed_out", "startup_failure"))"#;
+    let jq = format!("{failed} | .databaseId");
+    let ids = ["--json", "databaseId,conclusion", "--jq", &jq];
     let ids = output(&ctx.work, "gh", &[&list[..], &ids[..]].concat(), &[0])?;
     let mut log = String::new();
     for id in ids.lines() {
@@ -373,8 +373,17 @@ fn submit(pr: &Pr, state: ReviewState, body: &str) -> Result<(), String> {
     github::parse_submit(&answer).map(|_| ())
 }
 
+/// What the fix or the comment acts on. With nothing to act on, such as a red CI outside GitHub
+/// Actions, the PR stops for the user.
+fn to_fix(findings: &[Value], log: &str) -> Result<String, String> {
+    match listing(findings, log) {
+        list if list.is_empty() => Err("CI fails, with no failed GitHub Actions log".into()),
+        list => Ok(list),
+    }
+}
+
 fn comment(ctx: &Context, pr: &Pr, row: &Row) -> Result<Row, String> {
-    let list = listing(&findings(&row.review)?, &ci_log(ctx, pr)?);
+    let list = to_fix(&findings(&row.review)?, &ci_log(ctx, pr)?)?;
     let body = format!("Autopilot review, round {}:\n\n{list}", row.round);
     submit(pr, ReviewState::Commented, &body)?;
     Ok(Row {
@@ -386,7 +395,7 @@ fn comment(ctx: &Context, pr: &Pr, row: &Row) -> Result<Row, String> {
 fn fix(ctx: &Context, pr: &Pr, row: &Row) -> Result<Row, String> {
     let dir = prepare(ctx, pr)?;
     let brief = PathBuf::from(&row.review).with_extension("fix.md");
-    let list = listing(&findings(&row.review)?, &ci_log(ctx, pr)?);
+    let list = to_fix(&findings(&row.review)?, &ci_log(ctx, pr)?)?;
     std::fs::write(&brief, list).map_err(|e| format!("{}: {e}", brief.display()))?;
     let prompt = format!(
         "Fix the review findings in {}. Change only what they need. Do not commit.",
@@ -490,7 +499,6 @@ fn pass(ctx: &Context, state: &Path) -> Result<(), String> {
                     let row = advance(ctx, pr, *kind, row);
                     let mut rows = rows.lock().unwrap();
                     rows.insert(key(pr), row);
-                    // A row that is not saved would run its step again in the next pass.
                     if let Err(e) = save_rows(state, &rows) {
                         *failed.lock().unwrap() = Some(e);
                         break;
@@ -499,7 +507,12 @@ fn pass(ctx: &Context, state: &Path) -> Result<(), String> {
             });
         }
     });
-    failed.into_inner().unwrap().map_or(Ok(()), Err)
+    // A row that is not on disk would repeat its step, such as a comment, in every pass.
+    if let Some(e) = failed.into_inner().unwrap() {
+        eprintln!("catnip autopilot: can't save the state, so it stops: {e}");
+        std::process::exit(1);
+    }
+    Ok(())
 }
 
 /// `catnip autopilot`: a pass over the PRs every `poll_minutes`, until it is stopped.
@@ -630,6 +643,12 @@ mod tests {
         let output = r#"{"verdict": "pass", "findings": [], "degraded": ["grok"]}"#;
         std::fs::write(&partial, output).unwrap();
         assert!(findings(&partial.to_string_lossy()).is_err());
+    }
+
+    #[test]
+    fn a_red_ci_with_no_log_stops_instead_of_an_empty_fix() {
+        assert!(to_fix(&[], "").is_err());
+        assert!(to_fix(&[], "error: test failed\n").is_ok());
     }
 
     #[test]
