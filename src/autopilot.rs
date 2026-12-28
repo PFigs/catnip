@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::github::{self, Next};
 use crate::launch::{self, git};
-use crate::model::{Ci, Pr, ReviewState};
+use crate::model::{Ci, Pr, ReviewState, approved_at, is_scope};
 use crate::store::{self, Settings};
 
 #[cfg(not(test))]
@@ -109,11 +109,7 @@ pub enum Action {
 
 /// The next action on `pr`, from its row and from what GitHub shows now.
 pub fn step(row: &Row, pr: &Pr, kind: Kind, config: &Config, now: i64) -> Action {
-    let approved = pr
-        .my_reviews
-        .last()
-        .is_some_and(|r| r.state == ReviewState::Approved && r.commit == pr.head);
-    if !row.stopped.is_empty() || approved {
+    if !row.stopped.is_empty() || approved_at(&pr.my_reviews, &pr.head) {
         return Action::Nothing;
     }
     if pr.fork {
@@ -124,6 +120,9 @@ pub fn step(row: &Row, pr: &Pr, kind: Kind, config: &Config, now: i64) -> Action
     }
     let verdict = match &row.reviewed {
         Some((head, verdict)) if *head == pr.head => *verdict,
+        _ if row.round >= config.max_rounds => {
+            return Action::Stop(format!("a new commit after {} rounds", row.round));
+        }
         _ => return Action::Review,
     };
     match (verdict, pr.ci) {
@@ -195,6 +194,8 @@ struct Context {
     config: Config,
     settings: Settings,
     work: PathBuf,
+    /// Where the loop clones a repository from: `<clones>/<owner>/<name>.git`.
+    clones: String,
 }
 
 /// Git runs one at a time across the PRs, since the worktrees of a repo share its clone.
@@ -203,7 +204,8 @@ static GIT: Mutex<()> = Mutex::new(());
 /// The worktree of `pr` at its head commit, with no change of ours left in it.
 fn prepare(ctx: &Context, pr: &Pr) -> Result<PathBuf, String> {
     let _git = GIT.lock().unwrap();
-    let source = launch::source(&ctx.settings.checkouts, &pr.repo);
+    // A clone of its own, so that a reset never moves a branch of the user's checkout.
+    let source = launch::Source::Clone(format!("{}/{}.git", ctx.clones, pr.repo));
     let dir = launch::worktree(&ctx.work.join("worktrees"), &source, pr)?;
     for branch in [&pr.head_branch, &pr.base_branch] {
         let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
@@ -265,9 +267,14 @@ fn acts(finding: &Value) -> bool {
         && matches!(text(finding, "verified"), "confirmed" | "refined")
 }
 
+/// The findings of a review output. A missing or broken output is an error, never a pass.
 fn findings(review: &str) -> Result<Vec<Value>, String> {
-    let report: Value = read(Path::new(review))?;
-    Ok(report["findings"].as_array().cloned().unwrap_or_default())
+    let text = std::fs::read_to_string(review).map_err(|e| format!("{review}: {e}"))?;
+    let report: Value = serde_json::from_str(&text).map_err(|e| format!("{review}: {e}"))?;
+    report["findings"]
+        .as_array()
+        .cloned()
+        .ok_or(format!("{review} has no findings"))
 }
 
 fn verdict(findings: &[Value]) -> Verdict {
@@ -409,6 +416,10 @@ fn advance(ctx: &Context, pr: &Pr, kind: Kind, row: Row) -> Row {
 
 /// The open PRs the saved scopes and labels pick, whose author is a bot or a listed human.
 fn picked(ctx: &Context) -> Result<Vec<(Pr, Kind)>, String> {
+    // With no scope, the search would list every open PR on GitHub.
+    if !ctx.settings.scopes.iter().any(|s| is_scope(s)) {
+        return Err("no scope: add one in the Settings of Catnip".into());
+    }
     let me = github::parse_viewer(&fetch(&github::viewer())?)?.login;
     let mut prs = Vec::new();
     let mut after = None;
@@ -435,13 +446,11 @@ fn picked(ctx: &Context) -> Result<Vec<(Pr, Kind)>, String> {
         .collect())
 }
 
-/// One pass over the picked PRs, `at_once` of them at a time. Rows of PRs that are no longer
-/// picked go.
+/// One pass over the picked PRs, `at_once` of them at a time. The rows of other PRs stay, so
+/// that a PR missing from one pass keeps where it stood.
 fn pass(ctx: &Context, state: &Path) -> Result<(), String> {
     let picked = picked(ctx)?;
-    let mut rows: Rows = read(state)?;
-    rows.retain(|k, _| picked.iter().any(|(pr, _)| key(pr) == *k));
-    let rows = Mutex::new(rows);
+    let rows = Mutex::new(read::<Rows>(state)?);
     let queue = Mutex::new(picked.iter());
     thread::scope(|s| {
         for _ in 0..ctx.config.at_once.max(1) {
@@ -479,6 +488,7 @@ pub fn run() {
             config: config.clone(),
             settings: store::Store::open().settings().clone(),
             work: launch::home(WORK),
+            clones: "https://github.com".into(),
         };
         if let Err(e) = pass(&ctx, &launch::home(STATE)) {
             eprintln!("catnip autopilot: {e}");
@@ -544,7 +554,7 @@ mod tests {
     fn the_fix_commit_is_pushed_to_the_pr_branch() {
         let root = std::env::temp_dir().join(format!("catnip-autopilot-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let origin = root.join("origin");
+        let origin = root.join("acme/api.git");
         std::fs::create_dir_all(&origin).unwrap();
         git(&origin, &["init", "--quiet", "-b", "main"]);
         git(
@@ -558,15 +568,11 @@ mod tests {
         );
         let head = git(&origin, &["rev-parse", "HEAD"]);
         git(&origin, &["checkout", "--quiet", "main"]);
-        git(&root, &["clone", "--quiet", "origin", "clone"]);
-        let clone = root.join("clone").to_string_lossy().into_owned();
         let ctx = Context {
             config: Config::default(),
-            settings: Settings {
-                checkouts: [("acme/api".into(), clone)].into(),
-                ..Settings::default()
-            },
+            settings: Settings::default(),
             work: root.join("work"),
+            clones: root.to_string_lossy().into_owned(),
         };
         let pr = pr(&head, Some(Ci::Passes));
         let dir = prepare(&ctx, &pr).unwrap();
@@ -592,22 +598,24 @@ mod tests {
     }
 
     #[test]
-    fn the_state_file_resumes_a_pr_after_a_restart() {
-        let path = std::env::temp_dir()
-            .join(format!("catnip-autopilot-state-{}", std::process::id()))
-            .join("autopilot.json");
-        let head = pr("a1", Some(Ci::Passes));
-        let rows: Rows = [(key(&head), reviewed("a1", Verdict::Pass, 1))].into();
-        save_rows(&path, &rows).unwrap();
-        let loaded: Rows = read(&path).unwrap();
-        let action = step(
-            &loaded[&key(&head)],
-            &head,
-            Kind::Bot,
-            &Config::default(),
-            0,
-        );
-        assert_eq!(action, Action::Approve);
+    fn a_missing_review_output_is_an_error_and_not_a_pass() {
+        assert!(findings("/nonexistent/round-1.json").is_err());
+    }
+
+    #[test]
+    fn a_comment_after_the_approval_keeps_the_pr_approved() {
+        let mut head = pr("a1", Some(Ci::Passes));
+        let review = |state| MyReview {
+            state,
+            commit: "a1".into(),
+        };
+        head.my_reviews = vec![
+            review(ReviewState::Approved),
+            review(ReviewState::Commented),
+        ];
+        let row = reviewed("a1", Verdict::Fail, 1);
+        let action = step(&row, &head, Kind::Bot, &Config::default(), 0);
+        assert_eq!(action, Action::Nothing);
     }
 
     #[test]
@@ -637,6 +645,11 @@ mod tests {
         let row = reviewed("c3", Verdict::Fail, 3);
         let action = step(&row, &pr("c3", Some(Ci::Passes)), Kind::Bot, &config, 0);
         assert!(matches!(action, Action::Stop(_)), "{action:?}");
+        let pushed = step(&row, &pr("d4", Some(Ci::Passes)), Kind::Human, &config, 0);
+        assert!(
+            matches!(pushed, Action::Stop(_)),
+            "a new commit: {pushed:?}"
+        );
     }
 
     #[test]

@@ -1,7 +1,6 @@
 //! Launch actions: a command for a PR, run in the terminal the user's launcher opens, in a
 //! worktree of the PR.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use rune::{Chord, TextEdit};
@@ -229,14 +228,6 @@ pub fn line(launcher: &str, action: &Action, pr: &Pr, dir: &Path) -> String {
         "quoted_command" => Some(quote(&command)),
         _ => field(key).map(|v| quote(&v)),
     })
-}
-
-/// Where the code of `repo` comes from: the checkout of the user, or else a clone from GitHub.
-pub fn source(checkouts: &BTreeMap<String, String>, repo: &str) -> Source {
-    match checkouts.get(repo) {
-        Some(checkout) => Source::Checkout(home(checkout)),
-        None => Source::Clone(format!("https://github.com/{repo}.git")),
-    }
 }
 
 /// The worktree folder of `pr` under `root`.
