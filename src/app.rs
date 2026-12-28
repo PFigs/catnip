@@ -3187,6 +3187,7 @@ fn plain_key(s: &mut App, typed: Option<char>, ev: &KeyEvent, tx: &mut Tx) -> bo
         (Some('2'), _) => s.set_quick(Quick::ActedOn),
         (Some('3'), _) => s.set_quick(Quick::All),
         (Some('4'), _) => s.set_quick(Quick::MyThreads),
+        #[cfg(not(target_arch = "wasm32"))]
         (Some('5'), _) => s.set_quick(Quick::Autopilot),
         (Some('b'), _) => s.toggle_sidebar(),
         (Some('r'), _) => s.refresh(),

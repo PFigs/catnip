@@ -233,12 +233,21 @@ pub enum Quick {
 }
 
 impl Quick {
+    /// The web build has no Autopilot, which runs git and other programs.
+    #[cfg(not(target_arch = "wasm32"))]
     pub const ALL: [Quick; 5] = [
         Quick::ToReview,
         Quick::ActedOn,
         Quick::All,
         Quick::MyThreads,
         Quick::Autopilot,
+    ];
+    #[cfg(target_arch = "wasm32")]
+    pub const ALL: [Quick; 4] = [
+        Quick::ToReview,
+        Quick::ActedOn,
+        Quick::All,
+        Quick::MyThreads,
     ];
 
     pub fn label(self) -> &'static str {
