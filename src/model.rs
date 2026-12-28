@@ -51,6 +51,13 @@ pub struct Pr {
     pub labels: Vec<Label>,
 }
 
+impl Pr {
+    /// `owner/name#number`, which names the PR across repositories.
+    pub fn key(&self) -> String {
+        format!("{}#{}", self.repo, self.number)
+    }
+}
+
 /// A label of a PR, with its colour as six hex digits.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Label {
@@ -221,14 +228,17 @@ pub enum Quick {
     All,
     /// The drawer lists the viewer's open review threads in place of PRs.
     MyThreads,
+    /// The PRs that `catnip autopilot` runs on, with where each stands.
+    Autopilot,
 }
 
 impl Quick {
-    pub const ALL: [Quick; 4] = [
+    pub const ALL: [Quick; 5] = [
         Quick::ToReview,
         Quick::ActedOn,
         Quick::All,
         Quick::MyThreads,
+        Quick::Autopilot,
     ];
 
     pub fn label(self) -> &'static str {
@@ -237,6 +247,7 @@ impl Quick {
             Quick::ActedOn => "Acted on",
             Quick::All => "All",
             Quick::MyThreads => "Threads",
+            Quick::Autopilot => "Autopilot",
         }
     }
 
@@ -244,7 +255,7 @@ impl Quick {
         match self {
             Quick::ToReview => matches!(mark, Mark::Todo | Mark::NewCommits(_)),
             Quick::ActedOn => matches!(mark, Mark::Acted(_)),
-            Quick::All | Quick::MyThreads => true,
+            Quick::All | Quick::MyThreads | Quick::Autopilot => true,
         }
     }
 }

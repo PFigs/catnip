@@ -1,6 +1,6 @@
 //! The app's state, the answers that change it, and the actions the view and keys run.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rune::{Key, KeyEvent, TextEdit, Tx, Waker};
 use rune_kit::diff::{Annotation, DiffMode, DiffState, FileDiff, LineRange, LineRef, Side, parse};
@@ -216,6 +216,8 @@ pub struct App {
     /// The viewer's open review threads, which the drawer lists on the My threads tab.
     pub my_threads: Vec<MyThread>,
     pub threads_loading: bool,
+    /// Where `catnip autopilot` stands on each PR it runs on, by `owner/name#number`.
+    pub autopilot: BTreeMap<String, String>,
     /// The thread of `my_threads` last opened.
     pub picked_thread: Option<String>,
     /// The thread to show once its PR and diff are in.
@@ -573,6 +575,7 @@ impl App {
             incoming: Vec::new(),
             my_threads: Vec::new(),
             threads_loading: false,
+            autopilot: BTreeMap::new(),
             resolving_all: false,
             resolve_batch: None,
             picked_thread: None,
@@ -778,11 +781,20 @@ impl App {
         }
         self.cache.clear();
         self.ahead.clear();
+        self.load_autopilot();
         self.reload();
         self.loading = true;
         self.fetch_page(0, None);
         if self.quick == Quick::MyThreads {
             self.fetch_my_threads();
+        }
+    }
+
+    /// Reads the state file of `catnip autopilot`, which the native build alone can run.
+    fn load_autopilot(&mut self) {
+        #[cfg(not(any(test, target_arch = "wasm32")))]
+        {
+            self.autopilot = crate::autopilot::statuses();
         }
     }
 
@@ -2013,6 +2025,9 @@ impl App {
             &self.pr_search.text,
             self.settings.sort,
         );
+        if self.quick == Quick::Autopilot {
+            shown.retain(|&i| self.autopilot.contains_key(&self.prs[i].key()));
+        }
         let open = self
             .selected
             .as_ref()
@@ -2052,6 +2067,9 @@ impl App {
         self.quick = q;
         if q == Quick::MyThreads && self.has_scope() && !self.me.is_empty() {
             self.fetch_my_threads();
+        }
+        if q == Quick::Autopilot {
+            self.load_autopilot();
         }
         self.refilter();
     }
@@ -3169,6 +3187,7 @@ fn plain_key(s: &mut App, typed: Option<char>, ev: &KeyEvent, tx: &mut Tx) -> bo
         (Some('2'), _) => s.set_quick(Quick::ActedOn),
         (Some('3'), _) => s.set_quick(Quick::All),
         (Some('4'), _) => s.set_quick(Quick::MyThreads),
+        (Some('5'), _) => s.set_quick(Quick::Autopilot),
         (Some('b'), _) => s.toggle_sidebar(),
         (Some('r'), _) => s.refresh(),
         (Some('o'), _) => {

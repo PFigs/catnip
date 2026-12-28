@@ -1418,6 +1418,24 @@ mod tests {
     }
 
     #[test]
+    fn the_autopilot_tab_lists_only_its_prs_with_where_each_stands() {
+        let mut rt = runtime((1400.0, 900.0));
+        let ours = rt.state.prs[0].clone();
+        let other = rt.state.prs[1].id.clone();
+        let words = "Stopped: still failing after 3 rounds";
+        rt.state.autopilot.insert(ours.key(), words.into());
+        rt.state.set_quick(crate::model::Quick::Autopilot);
+        rt.invalidate();
+        settle(&mut rt);
+        assert!(
+            find(&rt, &other).is_none(),
+            "a PR autopilot does not run on"
+        );
+        let texts = texts_in(&rt, &ours.id);
+        assert!(texts.iter().any(|t| t.ends_with(words)), "{texts:?}");
+    }
+
+    #[test]
     fn the_threads_button_shows_the_open_count_and_fits_the_bar_at_900_points() {
         let mut rt = runtime((900.0, 700.0));
         assert!(rt.state.sidebar.is_open());
